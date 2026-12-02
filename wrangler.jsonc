@@ -83,7 +83,7 @@
         {
           "binding": "DB",
           "database_name": "rockit-db-staging",
-          "database_id": "REPLACE_WITH_D1_STAGING_DATABASE_ID",
+          "database_id": "5b7269a8-7054-4e08-8a85-22fa56fdc5dd",
           "migrations_dir": "migrations"
         }
       ],
@@ -127,7 +127,7 @@
       "kv_namespaces": [
         {
           "binding": "CONFIG_KV",
-          "id": "REPLACE_WITH_KV_STAGING_ID"
+          "id": "84d42d34db424b9fa8710f1c534dfacb"
         }
       ],
       "analytics_engine_datasets": [
