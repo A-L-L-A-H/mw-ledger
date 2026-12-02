@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Public Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-cream: #F6F0E4;
+  --color-cream-soft: #FAF7F0;
+  --color-newsprint: #EBE2D0;
+  --color-ink: #111111;
+  --color-ink-muted: #4A463F;
+  --color-signal: #FF5412;
+  --color-signal-dark: #D93F04;
+  --color-zine: #FFD426;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F6F0E4;
+    color: #111111;
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+
+  button, a, input, select, textarea {
+    outline-color: #FF5412;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle risograph halftone dot pattern for editorial landing surfaces */
+.bg-halftone {
+  background-image: radial-gradient(rgba(17, 17, 17, 0.14) 1px, transparent 1px);
+  background-size: 10px 10px;
+}
+
+.bg-halftone-dark {
+  background-image: radial-gradient(rgba(246, 240, 228, 0.14) 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+
+/* Hard brutalist print offset shadow reserved for editorial landing frames */
+.zine-shadow {
+  box-shadow: 5px 5px 0 #111111;
+}
+
+.zine-shadow-sm {
+  box-shadow: 3px 3px 0 #111111;
+}
+
+/* Torn-paper horizontal edge accent */
+.torn-divider {
+  background-image: linear-gradient(135deg, #111111 25%, transparent 25%),
+    linear-gradient(225deg, #111111 25%, transparent 25%);
+  background-position: 0 0;
+  background-size: 14px 14px;
+  height: 7px;
+  opacity: 0.14;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

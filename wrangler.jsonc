@@ -1,0 +1,206 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rockit-at-it",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-01-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rockit-db-dev",
+      "database_id": "REPLACE_WITH_D1_DEV_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LEDGER_STREAM",
+        "class_name": "LedgerStreamDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["LedgerStreamDO"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "EVIDENCE_VAULT",
+      "bucket_name": "rockit-evidence-dev"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "LEDGER_OUTBOX",
+        "queue": "rockit-ledger-outbox-dev"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "rockit-ledger-outbox-dev",
+        "max_batch_size": 25,
+        "max_batch_timeout": 5,
+        "max_retries": 5,
+        "dead_letter_queue": "rockit-ledger-dlq-dev"
+      }
+    ]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "CONFIG_KV",
+      "id": "REPLACE_WITH_KV_DEV_ID"
+    }
+  ],
+  "analytics_engine_datasets": [
+    {
+      "binding": "METRICS",
+      "dataset": "rockit_operational_metrics"
+    }
+  ],
+  "vars": {
+    "ROCKIT_SIGNING_KEY_ID": "rkit-ed25519-v1",
+    "BUILD_COMMIT": "",
+    "K2_ENABLED": "false"
+  },
+  "env": {
+    "staging": {
+      "name": "rockit-at-it-staging",
+      "vars": {
+        "ROCKIT_SIGNING_KEY_ID": "rkit-ed25519-v1",
+        "BUILD_COMMIT": "",
+        "K2_ENABLED": "false"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "rockit-db-staging",
+          "database_id": "REPLACE_WITH_D1_STAGING_DATABASE_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "EVIDENCE_VAULT",
+          "bucket_name": "rockit-evidence-staging"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "LEDGER_STREAM",
+            "class_name": "LedgerStreamDO"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["LedgerStreamDO"]
+        }
+      ],
+      "queues": {
+        "producers": [
+          {
+            "binding": "LEDGER_OUTBOX",
+            "queue": "rockit-ledger-outbox-staging"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "rockit-ledger-outbox-staging",
+            "max_batch_size": 25,
+            "max_batch_timeout": 5,
+            "max_retries": 5,
+            "dead_letter_queue": "rockit-ledger-dlq-staging"
+          }
+        ]
+      },
+      "kv_namespaces": [
+        {
+          "binding": "CONFIG_KV",
+          "id": "REPLACE_WITH_KV_STAGING_ID"
+        }
+      ],
+      "analytics_engine_datasets": [
+        {
+          "binding": "METRICS",
+          "dataset": "rockit_operational_metrics_staging"
+        }
+      ]
+    },
+    "production": {
+      "name": "rockit-at-it-prod",
+      "vars": {
+        "ROCKIT_SIGNING_KEY_ID": "rkit-ed25519-v1",
+        "BUILD_COMMIT": "",
+        "K2_ENABLED": "false"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "rockit-db-prod",
+          "database_id": "REPLACE_WITH_D1_PROD_DATABASE_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "EVIDENCE_VAULT",
+          "bucket_name": "rockit-evidence-prod"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "LEDGER_STREAM",
+            "class_name": "LedgerStreamDO"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["LedgerStreamDO"]
+        }
+      ],
+      "queues": {
+        "producers": [
+          {
+            "binding": "LEDGER_OUTBOX",
+            "queue": "rockit-ledger-outbox-prod"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "rockit-ledger-outbox-prod",
+            "max_batch_size": 25,
+            "max_batch_timeout": 5,
+            "max_retries": 5,
+            "dead_letter_queue": "rockit-ledger-dlq-prod"
+          }
+        ]
+      },
+      "kv_namespaces": [
+        {
+          "binding": "CONFIG_KV",
+          "id": "REPLACE_WITH_KV_PROD_ID"
+        }
+      ],
+      "analytics_engine_datasets": [
+        {
+          "binding": "METRICS",
+          "dataset": "rockit_operational_metrics_prod"
+        }
+      ]
+    }
+  }
+}
