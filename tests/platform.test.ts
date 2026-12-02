@@ -13,6 +13,7 @@
  * 10. Empty resources return exact zero counts (no fake activity) + SSRF & model validation
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import test from 'node:test';
 import {
   AsyncStreamLockAdapter,
@@ -44,14 +45,14 @@ function createTestPlatform() {
 
 test('1. Concurrent appends to same stream produce strict unique monotonic sequence numbers', async () => {
   const platform = createTestPlatform();
-  const admin = platform.identity.bootstrapAdmin({
+  const admin = await platform.identity.bootstrapAdmin({
     email: 'owner@rockit.test',
     display_name: 'Owner',
     password: 'StrongPassword123!',
   });
-  const auth = platform.identity.verifySessionToken(admin.token)!;
-  const ws = platform.createWorkspace(auth, { slug: 'ws-conc', name: 'Concurrency WS' });
-  const { project } = platform.createProject(auth, ws.workspace_id, {
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const ws = await platform.createWorkspace(auth, { slug: 'ws-conc', name: 'Concurrency WS' });
+  const { project } = await platform.createProject(auth, ws.workspace_id, {
     slug: 'proj-conc',
     name: 'Concurrency Project',
   });
@@ -88,14 +89,14 @@ test('1. Concurrent appends to same stream produce strict unique monotonic seque
 
 test('2 & 3. Append-only immutability enforced and payload tampering fails integrity check', async () => {
   const platform = createTestPlatform();
-  const admin = platform.identity.bootstrapAdmin({
+  const admin = await platform.identity.bootstrapAdmin({
     email: 'audit@rockit.test',
     display_name: 'Auditor',
     password: 'StrongPassword123!',
   });
-  const auth = platform.identity.verifySessionToken(admin.token)!;
-  const ws = platform.createWorkspace(auth, { slug: 'ws-immut', name: 'Immutability WS' });
-  const { project } = platform.createProject(auth, ws.workspace_id, {
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const ws = await platform.createWorkspace(auth, { slug: 'ws-immut', name: 'Immutability WS' });
+  const { project } = await platform.createProject(auth, ws.workspace_id, {
     slug: 'proj-immut',
     name: 'Immutability Project',
   });
@@ -136,14 +137,14 @@ test('2 & 3. Append-only immutability enforced and payload tampering fails integ
 
 test('4 & 5. Idempotency deduplication, independent streams, and correction lineage', async () => {
   const platform = createTestPlatform();
-  const admin = platform.identity.bootstrapAdmin({
+  const admin = await platform.identity.bootstrapAdmin({
     email: 'corr@rockit.test',
     display_name: 'Recorder',
     password: 'StrongPassword123!',
   });
-  const auth = platform.identity.verifySessionToken(admin.token)!;
-  const ws = platform.createWorkspace(auth, { slug: 'ws-corr', name: 'Correction WS' });
-  const { project } = platform.createProject(auth, ws.workspace_id, {
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const ws = await platform.createWorkspace(auth, { slug: 'ws-corr', name: 'Correction WS' });
+  const { project } = await platform.createProject(auth, ws.workspace_id, {
     slug: 'proj-corr',
     name: 'Correction Project',
   });
@@ -217,22 +218,22 @@ test('4 & 5. Idempotency deduplication, independent streams, and correction line
 
 test('6 & 8. Tenant isolation blocks cross-tenant access and Evidence Vault verifies SHA-256', async () => {
   const platform = createTestPlatform();
-  const alice = platform.identity.bootstrapAdmin({
+  const alice = await platform.identity.bootstrapAdmin({
     email: 'alice@tenant-a.test',
     display_name: 'Alice',
     password: 'StrongPassword123!',
   });
-  const bob = platform.identity.register({
+  const bob = await platform.identity.register({
     email: 'bob@tenant-b.test',
     display_name: 'Bob',
     password: 'StrongPassword123!',
   });
 
-  const authAlice = platform.identity.verifySessionToken(alice.token)!;
-  const authBob = platform.identity.verifySessionToken(bob.token)!;
+  const authAlice = (await platform.identity.verifySessionToken(alice.token))!;
+  const authBob = (await platform.identity.verifySessionToken(bob.token))!;
 
-  const wsA = platform.createWorkspace(authAlice, { slug: 'tenant-a', name: 'Tenant A' });
-  const { project: projA } = platform.createProject(authAlice, wsA.workspace_id, {
+  const wsA = await platform.createWorkspace(authAlice, { slug: 'tenant-a', name: 'Tenant A' });
+  const { project: projA } = await platform.createProject(authAlice, wsA.workspace_id, {
     slug: 'alpha',
     name: 'Alpha',
   });
@@ -259,15 +260,15 @@ test('6 & 8. Tenant isolation blocks cross-tenant access and Evidence Vault veri
   assert.equal(Buffer.from(dl.bytes).toString('utf8'), 'Verified custody photo metadata');
 
   // Bob (Tenant B) MUST be blocked from accessing Tenant A's workspace, projects, analytics, and evidence
-  assert.throws(
+  await assert.rejects(
     () => platform.listProjects(authBob, wsA.workspace_id),
     (err: unknown) => err instanceof AuthError && err.code === 'TENANT_FORBIDDEN'
   );
-  assert.throws(
+  await assert.rejects(
     () => platform.getProjectAnalytics(authBob, wsA.workspace_id, projA.project_id),
     (err: unknown) => err instanceof AuthError && err.code === 'TENANT_FORBIDDEN'
   );
-  assert.throws(
+  await assert.rejects(
     () => platform.identity.requireWorkspaceAccess(authBob, wsA.workspace_id, 'viewer', projA.project_id),
     (err: unknown) => err instanceof AuthError && err.status === 403
   );
@@ -275,14 +276,14 @@ test('6 & 8. Tenant isolation blocks cross-tenant access and Evidence Vault veri
 
 test('7. Sealed Merkle checkpoint archive verifies independently and detects archive corruption', async () => {
   const platform = createTestPlatform();
-  const admin = platform.identity.bootstrapAdmin({
+  const admin = await platform.identity.bootstrapAdmin({
     email: 'seal@rockit.test',
     display_name: 'Sealer',
     password: 'StrongPassword123!',
   });
-  const auth = platform.identity.verifySessionToken(admin.token)!;
-  const ws = platform.createWorkspace(auth, { slug: 'ws-seal', name: 'Seal WS' });
-  const { project } = platform.createProject(auth, ws.workspace_id, {
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const ws = await platform.createWorkspace(auth, { slug: 'ws-seal', name: 'Seal WS' });
+  const { project } = await platform.createProject(auth, ws.workspace_id, {
     slug: 'proj-seal',
     name: 'Seal Project',
   });
@@ -338,14 +339,14 @@ test('7. Sealed Merkle checkpoint archive verifies independently and detects arc
 
 test('9. Outbox retry, Dead-Letter Queue (DLQ), and recovery replay', async () => {
   const platform = createTestPlatform();
-  const admin = platform.identity.bootstrapAdmin({
+  const admin = await platform.identity.bootstrapAdmin({
     email: 'ops@rockit.test',
     display_name: 'Ops',
     password: 'StrongPassword123!',
   });
-  const auth = platform.identity.verifySessionToken(admin.token)!;
-  const ws = platform.createWorkspace(auth, { slug: 'ws-ops', name: 'Ops WS' });
-  const { project } = platform.createProject(auth, ws.workspace_id, {
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const ws = await platform.createWorkspace(auth, { slug: 'ws-ops', name: 'Ops WS' });
+  const { project } = await platform.createProject(auth, ws.workspace_id, {
     slug: 'proj-ops',
     name: 'Ops Project',
   });
@@ -405,21 +406,21 @@ test('9. Outbox retry, Dead-Letter Queue (DLQ), and recovery replay', async () =
   assert.equal(r3.delivered, 1);
 });
 
-test('10. Empty resources report exact zero counts and Model Studio enforces schema validation', () => {
+test('10. Empty resources report exact zero counts and Model Studio enforces schema validation', async () => {
   const platform = createTestPlatform();
-  const admin = platform.identity.bootstrapAdmin({
+  const admin = await platform.identity.bootstrapAdmin({
     email: 'builder@rockit.test',
     display_name: 'Builder',
     password: 'StrongPassword123!',
   });
-  const auth = platform.identity.verifySessionToken(admin.token)!;
-  const ws = platform.createWorkspace(auth, { slug: 'ws-empty', name: 'Empty WS' });
-  const { project } = platform.createProject(auth, ws.workspace_id, {
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const ws = await platform.createWorkspace(auth, { slug: 'ws-empty', name: 'Empty WS' });
+  const { project } = await platform.createProject(auth, ws.workspace_id, {
     slug: 'proj-empty',
     name: 'Empty Project',
   });
 
-  const analytics = platform.getProjectAnalytics(auth, ws.workspace_id, project.project_id);
+  const analytics = await platform.getProjectAnalytics(auth, ws.workspace_id, project.project_id);
   assert.equal(analytics.counts.models, 0);
   assert.equal(analytics.counts.records, 0);
   assert.equal(analytics.counts.ledger_events, 0);
@@ -462,5 +463,162 @@ test('10. Empty resources report exact zero counts and Model Studio enforces sch
         severity: 'low',
       }),
     (err: unknown) => err instanceof ModelError && err.code === 'VALIDATION_FAILED'
+  );
+});
+
+test('bootstrap, session expiry, and session revocation remain atomic and observable', async () => {
+  const sessionSecret = 'test-session-secret-at-least-32-chars!!';
+  const repo = new MemoryPlatformRepository();
+  const platform = new RockItPlatform(
+    repo,
+    new MemoryBlobAdapter(),
+    new AsyncStreamLockAdapter(),
+    new OptionalK2Adapter({ enabled: false }),
+    { sessionSecret }
+  );
+  const bootstrap = (email: string) =>
+    platform.identity.bootstrapAdmin({
+      email,
+      display_name: 'Initial Admin',
+      password: 'StrongPassword123!',
+    });
+  await assert.rejects(
+    () =>
+      platform.identity.register({
+        email: 'early@rockit.test',
+        display_name: 'Early User',
+        password: 'StrongPassword123!',
+      }),
+    (error: unknown) =>
+      error instanceof AuthError && error.status === 409 && error.code === 'BOOTSTRAP_REQUIRED'
+  );
+  const concurrentBootstrap = await Promise.allSettled([
+    bootstrap('first@rockit.test'),
+    bootstrap('second@rockit.test'),
+  ]);
+  const successful = concurrentBootstrap.filter((result) => result.status === 'fulfilled');
+  const rejected = concurrentBootstrap.filter((result) => result.status === 'rejected');
+  assert.equal(successful.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.ok(
+    rejected[0].status === 'rejected' &&
+      rejected[0].reason instanceof AuthError &&
+      rejected[0].reason.code === 'ALREADY_BOOTSTRAPPED'
+  );
+  assert.equal((await platform.identity.getBootstrapStatus()).user_count, 1);
+
+  const registered = await platform.identity.register({
+    email: 'member@rockit.test',
+    display_name: 'Member',
+    password: 'StrongPassword123!',
+  });
+  assert.equal(registered.user.is_platform_admin, false);
+
+  const admin = successful[0];
+  assert.equal(admin.status, 'fulfilled');
+  if (admin.status !== 'fulfilled') return;
+  const adminAuth = await platform.identity.verifySessionToken(admin.value.token);
+  assert.ok(adminAuth);
+  if (!adminAuth) return;
+  const memberAuth = (await platform.identity.verifySessionToken(registered.token))!;
+  await assert.rejects(
+    () => platform.identity.revokeSession(memberAuth, admin.value.token),
+    (error: unknown) =>
+      error instanceof AuthError && error.status === 403 && error.code === 'SESSION_FORBIDDEN'
+  );
+  assert.equal(await platform.identity.revokeSession(adminAuth, admin.value.token), true);
+  assert.equal(await platform.identity.verifySessionToken(admin.value.token), null);
+
+  const user = await repo.identity.getUserByEmail(admin.value.user.email);
+  assert.ok(user);
+  if (!user) return;
+  const now = Math.floor(Date.now() / 1000);
+  const encoded = Buffer.from(
+    JSON.stringify({
+      sub: user.user_id,
+      sid: 'ses_expired',
+      email: user.email,
+      display_name: user.display_name,
+      is_platform_admin: true,
+      iat: now,
+      exp: now + 3600,
+    })
+  ).toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', sessionSecret)
+    .update(encoded)
+    .digest('base64url');
+  const expiredSessionToken = `rkits_${encoded}.${signature}`;
+  await repo.transactions.createSession({
+    session_id: 'ses_expired',
+    user_id: user.user_id,
+    token_hash: crypto.createHash('sha256').update(expiredSessionToken).digest('hex'),
+    expires_at: new Date(Date.now() - 1000).toISOString(),
+    revoked_at: null,
+    created_at: new Date().toISOString(),
+  });
+  assert.equal(await platform.identity.verifySessionToken(expiredSessionToken), null);
+  await assert.rejects(
+    () => platform.identity.authenticateRequest(`Bearer ${expiredSessionToken}`),
+    (error: unknown) =>
+      error instanceof AuthError && error.status === 401 && error.code === 'INVALID_SESSION'
+  );
+});
+
+test('API keys are hashed, last-used updates are persisted, and revocation is immediate', async () => {
+  const platform = createTestPlatform();
+  const admin = await platform.identity.bootstrapAdmin({
+    email: 'keys@rockit.test',
+    display_name: 'Key Admin',
+    password: 'StrongPassword123!',
+  });
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const workspace = await platform.createWorkspace(auth, {
+    slug: 'key-workspace',
+    name: 'Key Workspace',
+  });
+  const { project } = await platform.createProject(auth, workspace.workspace_id, {
+    slug: 'key-project',
+    name: 'Key Project',
+  });
+  const created = await platform.identity.createApiKey(auth, {
+    workspace_id: workspace.workspace_id,
+    project_id: project.project_id,
+    name: 'test key',
+    role: 'admin',
+  });
+  assert.equal(created.api_key.project_id, project.project_id);
+  const stored = await platform.repo.identity.getApiKey(
+    workspace.workspace_id,
+    created.api_key.api_key_id
+  );
+  assert.ok(stored);
+  assert.equal(stored?.key_hash, crypto.createHash('sha256').update(created.secret_key).digest('hex'));
+  assert.notEqual(stored?.key_hash, created.secret_key);
+
+  const apiKeyAuth = await platform.identity.verifyApiKey(created.secret_key);
+  assert.equal(apiKeyAuth?.kind, 'api_key');
+  assert.deepEqual(await platform.listProjects(apiKeyAuth!, workspace.workspace_id), [project]);
+  await assert.rejects(
+    () =>
+      platform.createProject(apiKeyAuth!, workspace.workspace_id, {
+        slug: 'out-of-scope',
+        name: 'Out of scope',
+      }),
+    (error: unknown) =>
+      error instanceof AuthError && error.status === 403 && error.code === 'PROJECT_SCOPE_FORBIDDEN'
+  );
+  const used = await platform.repo.identity.getApiKey(
+    workspace.workspace_id,
+    created.api_key.api_key_id
+  );
+  assert.ok(used?.last_used_at);
+
+  await platform.identity.revokeApiKey(auth, workspace.workspace_id, created.api_key.api_key_id);
+  assert.equal(await platform.identity.verifyApiKey(created.secret_key), null);
+  await assert.rejects(
+    () => platform.identity.authenticateRequest(undefined, created.secret_key),
+    (error: unknown) =>
+      error instanceof AuthError && error.status === 401 && error.code === 'INVALID_API_KEY'
   );
 });

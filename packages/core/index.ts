@@ -11,6 +11,7 @@ import type {
   K2Adapter,
   MemberRole,
   PlatformRepository,
+  PlatformRepositories,
   PlatformSnapshotState,
   Project,
   StreamLockAdapter,
@@ -70,7 +71,7 @@ export class RockItPlatform {
   public readonly k2: K2Adapter;
 
   constructor(
-    public readonly repo: PlatformRepository,
+    public readonly repo: PlatformRepository & PlatformRepositories,
     public readonly blobAdapter: EvidenceBlobAdapter,
     public readonly streamLock: StreamLockAdapter,
     k2Adapter: K2Adapter,
@@ -104,10 +105,10 @@ export class RockItPlatform {
     );
   }
 
-  createWorkspace(
+  async createWorkspace(
     auth: AuthContext,
     input: { slug: string; name: string; description?: string }
-  ): Workspace {
+  ): Promise<Workspace> {
     if (auth.kind !== 'session') {
       throw new AuthError(403, 'SESSION_REQUIRED', 'Workspaces must be created by a signed-in user.');
     }
@@ -118,76 +119,71 @@ export class RockItPlatform {
     }
     if (!name) throw new PlatformError(400, 'INVALID_NAME', 'Workspace name is required.');
 
-    return this.repo.mutateState((state) => {
-      if (state.workspaces.some((w) => w.slug === slug)) {
-        throw new PlatformError(409, 'WORKSPACE_EXISTS', `Workspace slug '${slug}' is already taken.`);
-      }
-      const now = new Date().toISOString();
-      const ws: Workspace = {
-        workspace_id: `wks_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        slug,
-        name,
-        description: (input.description ?? '').trim(),
-        owner_user_id: auth.actor_id,
-        created_at: now,
-      };
-      state.workspaces.push(ws);
-      state.memberships.push({
+    if (await this.repo.workspaces.getWorkspaceBySlug(slug)) {
+      throw new PlatformError(409, 'WORKSPACE_EXISTS', `Workspace slug '${slug}' is already taken.`);
+    }
+    const now = new Date().toISOString();
+    const workspace: Workspace = {
+      workspace_id: `wks_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      slug,
+      name,
+      description: (input.description ?? '').trim(),
+      owner_user_id: auth.actor_id,
+      created_at: now,
+    };
+    await this.repo.transactions.createWorkspaceWithOwner({
+      workspace,
+      ownerMembership: {
         membership_id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        workspace_id: ws.workspace_id,
+        workspace_id: workspace.workspace_id,
         user_id: auth.actor_id,
         role: 'owner',
         created_at: now,
-      });
-      return ws;
+      },
     });
+    return workspace;
   }
 
-  addWorkspaceMember(
+  async addWorkspaceMember(
     auth: AuthContext,
     workspaceId: string,
     email: string,
     role: MemberRole
-  ): { membership_id: string; user_id: string; role: MemberRole } {
-    this.identity.requireWorkspaceAccess(auth, workspaceId, 'admin');
+  ): Promise<{ membership_id: string; user_id: string; role: MemberRole }> {
+    await this.identity.requireWorkspaceAccess(auth, workspaceId, 'admin');
     const normalizedEmail = email.trim().toLowerCase();
-    return this.repo.mutateState((state) => {
-      const user = state.users.find((u) => u.email === normalizedEmail);
-      if (!user) throw new PlatformError(404, 'USER_NOT_FOUND', `User '${normalizedEmail}' not found.`);
-      const existing = state.memberships.find(
-        (m) => m.workspace_id === workspaceId && m.user_id === user.user_id
-      );
-      if (existing) {
-        existing.role = role;
-        return { membership_id: existing.membership_id, user_id: user.user_id, role };
-      }
-      const mem = {
-        membership_id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        workspace_id: workspaceId,
-        user_id: user.user_id,
-        role,
-        created_at: new Date().toISOString(),
-      };
-      state.memberships.push(mem);
-      return { membership_id: mem.membership_id, user_id: user.user_id, role };
+    const user = await this.repo.identity.getUserByEmail(normalizedEmail);
+    if (!user) throw new PlatformError(404, 'USER_NOT_FOUND', `User '${normalizedEmail}' not found.`);
+    const membership = await this.repo.transactions.upsertMembership({
+      membership_id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      workspace_id: workspaceId,
+      user_id: user.user_id,
+      role,
+      created_at: new Date().toISOString(),
     });
+    return { membership_id: membership.membership_id, user_id: user.user_id, role };
   }
 
-  listProjects(auth: AuthContext, workspaceId: string): Project[] {
-    this.identity.requireWorkspaceAccess(auth, workspaceId, 'viewer');
-    const projects = this.repo.readState().projects.filter((p) => p.workspace_id === workspaceId);
+  async listProjects(auth: AuthContext, workspaceId: string): Promise<Project[]> {
+    await this.identity.requireWorkspaceAccess(
+      auth,
+      workspaceId,
+      'viewer',
+      auth.kind === 'api_key' ? auth.project_id ?? undefined : undefined
+    );
+    const projects = await this.repo.projects.listProjects(workspaceId);
     if (auth.kind === 'api_key' && auth.project_id) {
       return projects.filter((p) => p.project_id === auth.project_id);
     }
     return projects;
   }
 
-  createProject(
+  async createProject(
     auth: AuthContext,
     workspaceId: string,
     input: { slug: string; name: string; description?: string; ecosystem_app?: string }
-  ): { project: Project; environments: EnvironmentConfig[] } {
-    this.identity.requireWorkspaceAccess(auth, workspaceId, 'admin');
+  ): Promise<{ project: Project; environments: EnvironmentConfig[] }> {
+    await this.identity.requireWorkspaceAccess(auth, workspaceId, 'admin');
     const slug = input.slug.trim().toLowerCase();
     const name = input.name.trim();
     if (!SLUG_RE.test(slug)) {
@@ -195,109 +191,73 @@ export class RockItPlatform {
     }
     if (!name) throw new PlatformError(400, 'INVALID_NAME', 'Project name is required.');
 
-    return this.repo.mutateState((state) => {
-      if (state.projects.some((p) => p.workspace_id === workspaceId && p.slug === slug)) {
-        throw new PlatformError(409, 'PROJECT_EXISTS', `Project '${slug}' already exists in this workspace.`);
-      }
-      const now = new Date().toISOString();
-      const project: Project = {
-        project_id: `prj_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+    const existing = await this.repo.projects.listProjects(workspaceId);
+    if (existing.some((project) => project.slug === slug)) {
+      throw new PlatformError(409, 'PROJECT_EXISTS', `Project '${slug}' already exists in this workspace.`);
+    }
+    const now = new Date().toISOString();
+    const project: Project = {
+      project_id: `prj_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      workspace_id: workspaceId,
+      slug,
+      name,
+      description: (input.description ?? '').trim(),
+      ecosystem_app: (input.ecosystem_app ?? 'custom').trim(),
+      created_at: now,
+    };
+    const environments: EnvironmentConfig[] = (['development', 'staging', 'production'] as const).map(
+      (envName) => ({
+        environment_id: `env_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+        project_id: project.project_id,
         workspace_id: workspaceId,
-        slug,
-        name,
-        description: (input.description ?? '').trim(),
-        ecosystem_app: (input.ecosystem_app ?? 'custom').trim(),
+        name: envName,
+        retention_days_default: envName === 'production' ? 365 : 30,
+        signing_key_id: this.keyRing.getActiveKeyId(),
+        k2_mirror_enabled: false,
         created_at: now,
-      };
-      state.projects.push(project);
-
-      const envs: EnvironmentConfig[] = (['development', 'staging', 'production'] as const).map(
-        (envName) => ({
-          environment_id: `env_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-          project_id: project.project_id,
-          workspace_id: workspaceId,
-          name: envName,
-          retention_days_default: envName === 'production' ? 365 : 30,
-          signing_key_id: this.keyRing.getActiveKeyId(),
-          k2_mirror_enabled: false,
-          created_at: now,
-        })
-      );
-      state.environments.push(...envs);
-      return { project, environments: envs };
-    });
+      })
+    );
+    await this.repo.transactions.createProjectWithEnvironments({ project, environments });
+    return { project, environments };
   }
 
-  listEnvironments(auth: AuthContext, workspaceId: string, projectId: string): EnvironmentConfig[] {
-    this.identity.requireWorkspaceAccess(auth, workspaceId, 'viewer', projectId);
-    return this.repo
-      .readState()
-      .environments.filter((e) => e.workspace_id === workspaceId && e.project_id === projectId);
+  async listEnvironments(
+    auth: AuthContext,
+    workspaceId: string,
+    projectId: string
+  ): Promise<EnvironmentConfig[]> {
+    await this.identity.requireWorkspaceAccess(auth, workspaceId, 'viewer', projectId);
+    return this.repo.projects.listEnvironments({ workspace_id: workspaceId, project_id: projectId });
   }
 
   /**
    * Authoritative analytics derived directly from stored state (never sampled, never fabricated).
    */
-  getProjectAnalytics(auth: AuthContext, workspaceId: string, projectId: string) {
-    this.identity.requireWorkspaceAccess(auth, workspaceId, 'viewer', projectId);
-    const state = this.repo.readState();
-
-    const models = state.models.filter(
-      (m) => m.workspace_id === workspaceId && m.project_id === projectId
-    );
-    const records = state.records.filter(
-      (r) => r.workspace_id === workspaceId && r.project_id === projectId
-    );
-    const events = state.ledger_events.filter(
-      (e) => e.tenant_id === workspaceId && e.project_id === projectId
-    );
-    const segments = state.sealed_segments.filter(
-      (s) => s.tenant_id === workspaceId && s.project_id === projectId
-    );
-    const evidence = state.evidence_objects.filter(
-      (e) => e.workspace_id === workspaceId && e.project_id === projectId
-    );
-    const webhooks = state.webhooks.filter(
-      (w) => w.workspace_id === workspaceId && w.project_id === projectId
-    );
-    const jobs = state.outbox_jobs.filter(
-      (j) => j.workspace_id === workspaceId && j.project_id === projectId
-    );
-    const workflows = state.workflows.filter(
-      (w) => w.workspace_id === workspaceId && w.project_id === projectId
-    );
-    const logs = state.audit_logs.filter(
-      (l) => l.workspace_id === workspaceId && (!l.project_id || l.project_id === projectId)
-    );
-
-    const byClassification: Record<string, number> = {};
-    const streams = new Set<string>();
-    for (const ev of events) {
-      streams.add(ev.stream_id);
-      byClassification[ev.classification] = (byClassification[ev.classification] ?? 0) + 1;
-    }
-
-    const totalStorageBytes = evidence.reduce((sum, item) => sum + item.size_bytes, 0);
-
+  async getProjectAnalytics(auth: AuthContext, workspaceId: string, projectId: string) {
+    await this.identity.requireWorkspaceAccess(auth, workspaceId, 'viewer', projectId);
+    const snapshot = await this.repo.analytics.getProjectSnapshot({
+      workspace_id: workspaceId,
+      project_id: projectId,
+    });
     return {
       authoritative: true,
       computed_at: new Date().toISOString(),
       counts: {
-        models: models.length,
-        records: records.length,
-        streams: streams.size,
-        ledger_events: events.length,
-        sealed_segments: segments.length,
-        evidence_objects: evidence.length,
-        storage_bytes: totalStorageBytes,
-        webhooks: webhooks.length,
-        outbox_pending: jobs.filter((j) => j.status === 'pending' || j.status === 'retrying').length,
-        outbox_delivered: jobs.filter((j) => j.status === 'delivered').length,
-        outbox_dead_letter: jobs.filter((j) => j.status === 'dead_letter').length,
-        workflows_pending_approval: workflows.filter((w) => w.status === 'pending_approval').length,
-        audit_events: logs.length,
+        models: snapshot.models,
+        records: snapshot.records,
+        streams: snapshot.streams,
+        ledger_events: snapshot.ledger_events,
+        sealed_segments: snapshot.sealed_segments,
+        evidence_objects: snapshot.evidence_objects,
+        storage_bytes: snapshot.storage_bytes,
+        webhooks: snapshot.webhooks,
+        outbox_pending: snapshot.outbox_pending,
+        outbox_delivered: snapshot.outbox_delivered,
+        outbox_dead_letter: snapshot.outbox_dead_letter,
+        workflows_pending_approval: snapshot.workflows_pending_approval,
+        audit_events: snapshot.audit_events,
       },
-      events_by_classification: byClassification,
+      events_by_classification: snapshot.events_by_classification,
       active_signing_key_id: this.keyRing.getActiveKeyId(),
       k2_adapter: {
         enabled: this.k2.enabled,
@@ -310,17 +270,17 @@ export class RockItPlatform {
    * Explicit opt-in sample project seeder (triggered only by user action, never fake telemetry).
    */
   async seedSampleProject(auth: AuthContext, workspaceId: string) {
-    this.identity.requireWorkspaceAccess(auth, workspaceId, 'admin');
-    const existing = this.listProjects(auth, workspaceId).find((p) => p.slug === 'moonwitness-field');
+    await this.identity.requireWorkspaceAccess(auth, workspaceId, 'admin');
+    const existing = (await this.listProjects(auth, workspaceId)).find((p) => p.slug === 'moonwitness-field');
     const project =
       existing ??
-      this.createProject(auth, workspaceId, {
+      (await this.createProject(auth, workspaceId, {
         slug: 'moonwitness-field',
         name: 'MoonWitness Field Registry',
         description:
           'Reference vertical slice demonstrating typed models, R2-style evidence vaulting, and Raqib–Atid cryptographic ledger chains.',
         ecosystem_app: 'MoonWitness',
-      }).project;
+      })).project;
 
     const existingModels = this.models.listModels(workspaceId, project.project_id);
     if (!existingModels.some((m) => m.slug === 'field_report')) {
