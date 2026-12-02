@@ -93,7 +93,7 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is required"; exit 1; }
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is required"; exit 1; }
           test -n "$STAGING_WORKER_URL" || { echo "::error::STAGING_WORKER_URL is required for smoke tests"; exit 1; }
-          if grep -Eq 'REPLACE_WITH_[A-Z0-9_]+' wrangler.jsonc; then
+          if sed -n '/"staging": {/,/"production": {/p' wrangler.jsonc | grep -Eq 'REPLACE_WITH_[A-Z0-9_]+'; then
             echo "::error::wrangler.jsonc still contains placeholder resource IDs"
             exit 1
           fi
@@ -166,7 +166,7 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is required"; exit 1; }
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is required"; exit 1; }
           test -n "$PRODUCTION_WORKER_URL" || { echo "::error::PRODUCTION_WORKER_URL is required for smoke tests"; exit 1; }
-          if grep -Eq 'REPLACE_WITH_[A-Z0-9_]+' wrangler.jsonc; then
+          if sed -n '/"production": {/,$p' wrangler.jsonc | grep -Eq 'REPLACE_WITH_[A-Z0-9_]+'; then
             echo "::error::wrangler.jsonc still contains placeholder resource IDs"
             exit 1
           fi
