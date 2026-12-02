@@ -13,7 +13,8 @@ import type {
   ModelIndexDefinition,
   ModelMigrationEntry,
   ModelPermissionPolicy,
-  PlatformRepository,
+  PlatformRepositories,
+  ProjectScope,
 } from '../contracts';
 import { FIELD_TYPES } from '../contracts';
 
@@ -93,7 +94,7 @@ export function validateFieldDefinitions(fields: ModelFieldDefinition[]): void {
 export function validateRecordData(
   model: ModelDefinition,
   data: Record<string, unknown>,
-  existingRecords: DynamicRecord[],
+  existingRecords: DynamicRecord[] = [],
   ignoreRecordId?: string
 ): Record<string, unknown> {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -228,25 +229,24 @@ export function filterFieldsForRole(
 }
 
 export class ModelEngine {
-  constructor(private readonly repo: PlatformRepository) {}
+  constructor(private readonly repo: PlatformRepositories) {}
 
-  listModels(workspaceId: string, projectId: string): ModelDefinition[] {
-    return this.repo
-      .readState()
-      .models.filter((m) => m.workspace_id === workspaceId && m.project_id === projectId);
+  async listModels(workspaceId: string, projectId: string): Promise<ModelDefinition[]> {
+    return this.repo.models.listModels({ workspace_id: workspaceId, project_id: projectId });
   }
 
-  getModelBySlug(workspaceId: string, projectId: string, slug: string): ModelDefinition {
-    const model = this.repo
-      .readState()
-      .models.find((m) => m.workspace_id === workspaceId && m.project_id === projectId && m.slug === slug);
+  async getModelBySlug(workspaceId: string, projectId: string, slug: string): Promise<ModelDefinition> {
+    const model = await this.repo.models.getModelBySlug(
+      { workspace_id: workspaceId, project_id: projectId },
+      slug
+    );
     if (!model) {
       throw new ModelError(404, 'MODEL_NOT_FOUND', `Model '${slug}' not found in this project.`);
     }
     return model;
   }
 
-  createModel(
+  async createModel(
     workspaceId: string,
     projectId: string,
     actorId: string,
@@ -258,7 +258,7 @@ export class ModelEngine {
       indexes?: ModelIndexDefinition[];
       permissions?: Partial<ModelPermissionPolicy>;
     }
-  ): { model: ModelDefinition; migration: ModelMigrationEntry } {
+  ): Promise<{ model: ModelDefinition; migration: ModelMigrationEntry }> {
     const slug = input.slug.trim().toLowerCase();
     if (!SLUG_RE.test(slug)) {
       throw new ModelError(
@@ -280,46 +280,42 @@ export class ModelEngine {
 
     const indexes: ModelIndexDefinition[] = input.indexes ?? [];
 
-    return this.repo.mutateState((state) => {
-      const exists = state.models.some(
-        (m) => m.workspace_id === workspaceId && m.project_id === projectId && m.slug === slug
-      );
-      if (exists) {
-        throw new ModelError(409, 'MODEL_EXISTS', `Model '${slug}' already exists in this project.`);
-      }
-      const now = new Date().toISOString();
-      const model: ModelDefinition = {
-        model_id: `mdl_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        workspace_id: workspaceId,
-        project_id: projectId,
-        slug,
-        name,
-        description: (input.description ?? '').trim(),
-        version: 1,
-        fields: input.fields,
-        indexes,
-        permissions,
-        created_at: now,
-        updated_at: now,
-      };
-      const migration: ModelMigrationEntry = {
-        migration_id: `mig_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        model_id: model.model_id,
-        workspace_id: workspaceId,
-        project_id: projectId,
-        version: 1,
-        summary: `Initial model '${slug}' created with ${model.fields.length} field(s).`,
-        schema_snapshot: structuredClone(model),
-        created_by: actorId,
-        created_at: now,
-      };
-      state.models.push(model);
-      state.model_migrations.push(migration);
-      return { model, migration };
-    });
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    if (await this.repo.models.getModelBySlug(scope, slug)) {
+      throw new ModelError(409, 'MODEL_EXISTS', `Model '${slug}' already exists in this project.`);
+    }
+
+    const now = new Date().toISOString();
+    const model: ModelDefinition = {
+      model_id: `mdl_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      slug,
+      name,
+      description: (input.description ?? '').trim(),
+      version: 1,
+      fields: input.fields,
+      indexes,
+      permissions,
+      created_at: now,
+      updated_at: now,
+    };
+    const migration: ModelMigrationEntry = {
+      migration_id: `mig_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      model_id: model.model_id,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      version: 1,
+      summary: `Initial model '${slug}' created with ${model.fields.length} field(s).`,
+      schema_snapshot: structuredClone(model),
+      created_by: actorId,
+      created_at: now,
+    };
+    await this.repo.transactions.createModelWithMigration({ model, migration });
+    return { model, migration };
   }
 
-  updateModel(
+  async updateModel(
     workspaceId: string,
     projectId: string,
     slug: string,
@@ -332,55 +328,51 @@ export class ModelEngine {
       permissions?: Partial<ModelPermissionPolicy>;
       summary?: string;
     }
-  ): { model: ModelDefinition; migration: ModelMigrationEntry } {
+  ): Promise<{ model: ModelDefinition; migration: ModelMigrationEntry }> {
     validateFieldDefinitions(input.fields);
-    return this.repo.mutateState((state) => {
-      const model = state.models.find(
-        (m) => m.workspace_id === workspaceId && m.project_id === projectId && m.slug === slug
-      );
-      if (!model) {
-        throw new ModelError(404, 'MODEL_NOT_FOUND', `Model '${slug}' not found.`);
-      }
-      const now = new Date().toISOString();
-      model.version += 1;
-      if (input.name) model.name = input.name.trim();
-      if (input.description !== undefined) model.description = input.description.trim();
-      model.fields = input.fields;
-      if (input.indexes) model.indexes = input.indexes;
-      if (input.permissions) {
-        model.permissions = { ...model.permissions, ...input.permissions };
-      }
-      model.updated_at = now;
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    const current = await this.repo.models.getModelBySlug(scope, slug);
+    if (!current) {
+      throw new ModelError(404, 'MODEL_NOT_FOUND', `Model '${slug}' not found.`);
+    }
 
-      const migration: ModelMigrationEntry = {
-        migration_id: `mig_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        model_id: model.model_id,
-        workspace_id: workspaceId,
-        project_id: projectId,
-        version: model.version,
-        summary: input.summary?.trim() || `Schema updated to v${model.version} (${model.fields.length} fields).`,
-        schema_snapshot: structuredClone(model),
-        created_by: actorId,
-        created_at: now,
-      };
-      state.model_migrations.push(migration);
-      return { model, migration };
-    });
+    const model = structuredClone(current);
+    const now = new Date().toISOString();
+    model.version += 1;
+    if (input.name) model.name = input.name.trim();
+    if (input.description !== undefined) model.description = input.description.trim();
+    model.fields = input.fields;
+    if (input.indexes) model.indexes = input.indexes;
+    if (input.permissions) {
+      model.permissions = { ...model.permissions, ...input.permissions };
+    }
+    model.updated_at = now;
+
+    const migration: ModelMigrationEntry = {
+      migration_id: `mig_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      model_id: model.model_id,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      version: model.version,
+      summary: input.summary?.trim() || `Schema updated to v${model.version} (${model.fields.length} fields).`,
+      schema_snapshot: structuredClone(model),
+      created_by: actorId,
+      created_at: now,
+    };
+    await this.repo.transactions.updateModelWithMigration({ model, migration });
+    return { model, migration };
   }
 
-  listMigrations(workspaceId: string, projectId: string): ModelMigrationEntry[] {
-    return this.repo
-      .readState()
-      .model_migrations.filter((m) => m.workspace_id === workspaceId && m.project_id === projectId)
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  async listMigrations(workspaceId: string, projectId: string): Promise<ModelMigrationEntry[]> {
+    return this.repo.models.listMigrations({ workspace_id: workspaceId, project_id: projectId });
   }
 
-  exportProjectSchema(workspaceId: string, projectId: string): {
+  async exportProjectSchema(workspaceId: string, projectId: string): Promise<{
     schema_format: 'rockit-model-bundle/v1';
     exported_at: string;
     models: Array<Pick<ModelDefinition, 'slug' | 'name' | 'description' | 'fields' | 'indexes' | 'permissions'>>;
-  } {
-    const models = this.listModels(workspaceId, projectId);
+  }> {
+    const models = await this.listModels(workspaceId, projectId);
     return {
       schema_format: 'rockit-model-bundle/v1',
       exported_at: new Date().toISOString(),
@@ -395,7 +387,7 @@ export class ModelEngine {
     };
   }
 
-  importProjectSchema(
+  async importProjectSchema(
     workspaceId: string,
     projectId: string,
     actorId: string,
@@ -409,20 +401,19 @@ export class ModelEngine {
         permissions?: Partial<ModelPermissionPolicy>;
       }>;
     }
-  ): { created: string[]; updated: string[] } {
+  ): Promise<{ created: string[]; updated: string[] }> {
     if (!bundle || !Array.isArray(bundle.models) || bundle.models.length === 0) {
       throw new ModelError(400, 'INVALID_BUNDLE', 'Schema bundle must contain a non-empty models array.');
     }
     const created: string[] = [];
     const updated: string[] = [];
+    const modelsBySlug = new Map(
+      (await this.listModels(workspaceId, projectId)).map((model) => [model.slug, model])
+    );
     for (const def of bundle.models) {
-      const existing = this.repo
-        .readState()
-        .models.find(
-          (m) => m.workspace_id === workspaceId && m.project_id === projectId && m.slug === def.slug
-        );
+      const existing = modelsBySlug.get(def.slug);
       if (existing) {
-        this.updateModel(workspaceId, projectId, def.slug, actorId, {
+        const result = await this.updateModel(workspaceId, projectId, def.slug, actorId, {
           name: def.name,
           description: def.description,
           fields: def.fields,
@@ -430,168 +421,190 @@ export class ModelEngine {
           permissions: def.permissions,
           summary: `Imported schema bundle for '${def.slug}'.`,
         });
+        modelsBySlug.set(def.slug, result.model);
         updated.push(def.slug);
       } else {
-        this.createModel(workspaceId, projectId, actorId, def);
+        const result = await this.createModel(workspaceId, projectId, actorId, def);
+        modelsBySlug.set(result.model.slug, result.model);
         created.push(def.slug);
       }
     }
     return { created, updated };
   }
 
-  // Dynamic CRUD operations
-  createRecord(
+  private async assertUniqueFieldValues(
+    scope: ProjectScope,
+    model: ModelDefinition,
+    data: Record<string, unknown>,
+    ignoreRecordId?: string
+  ): Promise<void> {
+    const errors: Record<string, string> = {};
+    for (const field of model.fields) {
+      const value = data[field.name];
+      if (!field.unique || value === undefined) continue;
+
+      let collision = false;
+      if (typeof value === 'object' && value !== null) {
+        let offset = 0;
+        while (true) {
+          const page = await this.repo.records.queryRecords(scope, model.model_id, {
+            limit: 200,
+            offset,
+          });
+          collision = page.items.some(
+            (record) =>
+              record.record_id !== ignoreRecordId &&
+              JSON.stringify(record.data[field.name]) === JSON.stringify(value)
+          );
+          if (collision || page.items.length === 0 || offset + page.items.length >= page.total) break;
+          offset += page.items.length;
+        }
+      } else if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        const page = await this.repo.records.queryRecords(scope, model.model_id, {
+          filters: [{ field: field.name, op: 'eq', value }],
+          limit: 1,
+        });
+        collision = page.items.some((record) => record.record_id !== ignoreRecordId);
+      }
+
+      if (collision) {
+        errors[field.name] = `Value '${String(value)}' violates unique constraint on '${field.name}'.`;
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      throw new ModelError(422, 'VALIDATION_FAILED', 'Record failed schema validation.', errors);
+    }
+  }
+
+  async createRecord(
     workspaceId: string,
     projectId: string,
     modelSlug: string,
     actorId: string,
     role: MemberRole,
     data: Record<string, unknown>
-  ): DynamicRecord {
-    const model = this.getModelBySlug(workspaceId, projectId, modelSlug);
+  ): Promise<DynamicRecord> {
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    const model = await this.getModelBySlug(workspaceId, projectId, modelSlug);
     if (!model.permissions.create.includes(role)) {
       throw new ModelError(403, 'MODEL_CREATE_FORBIDDEN', `Role '${role}' cannot create '${modelSlug}' records.`);
     }
 
-    return this.repo.mutateState((state) => {
-      const cleaned = validateRecordData(model, data, state.records);
-      const now = new Date().toISOString();
-      const rec: DynamicRecord = {
-        record_id: `rec_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        workspace_id: workspaceId,
-        project_id: projectId,
-        model_id: model.model_id,
-        model_slug: model.slug,
-        schema_version: model.version,
-        data: cleaned,
-        created_by: actorId,
-        created_at: now,
-        updated_at: now,
-      };
-      state.records.push(rec);
-      return rec;
-    });
+    const cleaned = validateRecordData(model, data);
+    await this.assertUniqueFieldValues(scope, model, cleaned);
+    const now = new Date().toISOString();
+    const record: DynamicRecord = {
+      record_id: `rec_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      model_id: model.model_id,
+      model_slug: model.slug,
+      schema_version: model.version,
+      data: cleaned,
+      created_by: actorId,
+      created_at: now,
+      updated_at: now,
+    };
+    await this.repo.transactions.createRecord(record);
+    return record;
   }
 
-  queryRecords(
+  async queryRecords(
     workspaceId: string,
     projectId: string,
     modelSlug: string,
     role: MemberRole,
     options: RecordQueryOptions = {}
-  ): { total: number; limit: number; offset: number; records: DynamicRecord[] } {
-    const model = this.getModelBySlug(workspaceId, projectId, modelSlug);
+  ): Promise<{ total: number; limit: number; offset: number; records: DynamicRecord[] }> {
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    const model = await this.getModelBySlug(workspaceId, projectId, modelSlug);
     if (!model.permissions.read.includes(role)) {
       throw new ModelError(403, 'MODEL_READ_FORBIDDEN', `Role '${role}' cannot read '${modelSlug}' records.`);
     }
 
     const fieldSet = new Set(model.fields.map((f) => f.name));
-    let rows = this.repo
-      .readState()
-      .records.filter(
-        (r) =>
-          r.workspace_id === workspaceId &&
-          r.project_id === projectId &&
-          r.model_id === model.model_id
-      );
-
     for (const f of options.filters ?? []) {
       if (!fieldSet.has(f.field)) {
         throw new ModelError(400, 'INVALID_FILTER_FIELD', `Field '${f.field}' does not exist on '${modelSlug}'.`);
       }
-      rows = rows.filter((r) => {
-        const val = r.data[f.field];
-        switch (f.op) {
-          case 'eq':
-            return val === f.value;
-          case 'neq':
-            return val !== f.value;
-          case 'contains':
-            return typeof val === 'string' && val.toLowerCase().includes(String(f.value).toLowerCase());
-          case 'gt':
-            return typeof val === 'number' && val > Number(f.value);
-          case 'lt':
-            return typeof val === 'number' && val < Number(f.value);
-          default:
-            return false;
-        }
-      });
     }
 
-    const sortDir = options.sort_dir === 'asc' ? 1 : -1;
-    const sortBy = options.sort_by;
-    rows = [...rows].sort((a, b) => {
-      if (!sortBy || sortBy === 'created_at') {
-        return a.created_at.localeCompare(b.created_at) * sortDir;
-      }
-      const av = String(a.data[sortBy] ?? '');
-      const bv = String(b.data[sortBy] ?? '');
-      return av.localeCompare(bv) * sortDir;
-    });
+    if (options.sort_by && options.sort_by !== 'created_at' && !fieldSet.has(options.sort_by)) {
+      throw new ModelError(
+        400,
+        'INVALID_SORT_FIELD',
+        `Field '${options.sort_by}' does not exist on '${modelSlug}'.`
+      );
+    }
 
-    const total = rows.length;
     const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
     const offset = Math.max(options.offset ?? 0, 0);
-    const paged = rows.slice(offset, offset + limit).map((r) => ({
-      ...r,
-      data: filterFieldsForRole(model, r.data, role),
-    }));
+    const page = await this.repo.records.queryRecords(scope, model.model_id, {
+      filters: options.filters,
+      sort_by: options.sort_by,
+      sort_dir: options.sort_dir ?? 'desc',
+      limit,
+      offset,
+    });
 
-    return { total, limit, offset, records: paged };
+    return {
+      total: page.total,
+      limit: page.limit,
+      offset: page.offset,
+      records: page.items.map((record) => ({
+        ...record,
+        data: filterFieldsForRole(model, record.data, role),
+      })),
+    };
   }
 
-  updateRecord(
+  async updateRecord(
     workspaceId: string,
     projectId: string,
     modelSlug: string,
     recordId: string,
     role: MemberRole,
     patch: Record<string, unknown>
-  ): DynamicRecord {
-    const model = this.getModelBySlug(workspaceId, projectId, modelSlug);
+  ): Promise<DynamicRecord> {
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    const model = await this.getModelBySlug(workspaceId, projectId, modelSlug);
     if (!model.permissions.update.includes(role)) {
       throw new ModelError(403, 'MODEL_UPDATE_FORBIDDEN', `Role '${role}' cannot update '${modelSlug}' records.`);
     }
 
-    return this.repo.mutateState((state) => {
-      const target = state.records.find(
-        (r) =>
-          r.record_id === recordId &&
-          r.workspace_id === workspaceId &&
-          r.project_id === projectId &&
-          r.model_id === model.model_id
-      );
-      if (!target) throw new ModelError(404, 'RECORD_NOT_FOUND', 'Record not found.');
-      const merged = { ...target.data, ...patch };
-      const cleaned = validateRecordData(model, merged, state.records, recordId);
-      target.data = cleaned;
-      target.schema_version = model.version;
-      target.updated_at = new Date().toISOString();
-      return target;
-    });
+    const current = await this.repo.records.getRecord(scope, model.model_id, recordId);
+    if (!current) throw new ModelError(404, 'RECORD_NOT_FOUND', 'Record not found.');
+    const updated = structuredClone(current);
+    updated.data = validateRecordData(model, { ...updated.data, ...patch });
+    await this.assertUniqueFieldValues(scope, model, updated.data, recordId);
+    updated.schema_version = model.version;
+    updated.updated_at = new Date().toISOString();
+    if (!(await this.repo.transactions.updateRecord(updated))) {
+      throw new ModelError(404, 'RECORD_NOT_FOUND', 'Record not found.');
+    }
+    return updated;
   }
 
-  deleteRecord(
+  async deleteRecord(
     workspaceId: string,
     projectId: string,
     modelSlug: string,
     recordId: string,
     role: MemberRole
-  ): void {
-    const model = this.getModelBySlug(workspaceId, projectId, modelSlug);
+  ): Promise<void> {
+    const model = await this.getModelBySlug(workspaceId, projectId, modelSlug);
     if (!model.permissions.delete.includes(role)) {
       throw new ModelError(403, 'MODEL_DELETE_FORBIDDEN', `Role '${role}' cannot delete '${modelSlug}' records.`);
     }
-    this.repo.mutateState((state) => {
-      const idx = state.records.findIndex(
-        (r) =>
-          r.record_id === recordId &&
-          r.workspace_id === workspaceId &&
-          r.project_id === projectId &&
-          r.model_id === model.model_id
-      );
-      if (idx === -1) throw new ModelError(404, 'RECORD_NOT_FOUND', 'Record not found.');
-      state.records.splice(idx, 1);
-    });
+    if (
+      !(await this.repo.transactions.deleteRecord(
+        { workspace_id: workspaceId, project_id: projectId },
+        model.model_id,
+        recordId
+      ))
+    ) {
+      throw new ModelError(404, 'RECORD_NOT_FOUND', 'Record not found.');
+    }
   }
 }

@@ -282,9 +282,9 @@ export class RockItPlatform {
         ecosystem_app: 'MoonWitness',
       })).project;
 
-    const existingModels = this.models.listModels(workspaceId, project.project_id);
+    const existingModels = await this.models.listModels(workspaceId, project.project_id);
     if (!existingModels.some((m) => m.slug === 'field_report')) {
-      this.models.createModel(workspaceId, project.project_id, auth.actor_id, {
+      await this.models.createModel(workspaceId, project.project_id, auth.actor_id, {
         slug: 'field_report',
         name: 'Field Report',
         description: 'Structured witness observations and supply-chain custody filings.',
@@ -298,9 +298,9 @@ export class RockItPlatform {
       });
     }
 
-    const recList = this.models.queryRecords(workspaceId, project.project_id, 'field_report', 'admin');
+    const recList = await this.models.queryRecords(workspaceId, project.project_id, 'field_report', 'admin');
     if (recList.total === 0) {
-      this.models.createRecord(workspaceId, project.project_id, 'field_report', auth.actor_id, 'admin', {
+      await this.models.createRecord(workspaceId, project.project_id, 'field_report', auth.actor_id, 'admin', {
         title: 'Container Seal Inspection — Berth 04',
         location: 'Tanjung Priok Terminal',
         epistemic_grade: 'observation',
@@ -366,24 +366,24 @@ export class RockItPlatform {
         evidence_references: [evidenceObj.evidence_id],
       });
 
-      const entSource = this.provenance.createEntity(workspaceId, project.project_id, {
+      const entSource = await this.provenance.createEntity(workspaceId, project.project_id, {
         kind: 'source',
         name: 'Berth 04 Gate Scanner',
         external_ref: 'sensor:priok-b04',
       });
-      const entSubject = this.provenance.createEntity(workspaceId, project.project_id, {
+      const entSubject = await this.provenance.createEntity(workspaceId, project.project_id, {
         kind: 'subject',
         name: 'Shipment Seal MW-2026-8841',
         external_ref: 'seal:MW-2026-8841',
       });
-      this.provenance.createRelation(workspaceId, project.project_id, {
+      await this.provenance.createRelation(workspaceId, project.project_id, {
         from_id: ev1.event.event_id,
         to_id: entSource.entity_id,
         relation_type: 'recorded_by',
         event_id: ev1.event.event_id,
         evidence_id: evidenceObj.evidence_id,
       });
-      this.provenance.createRelation(workspaceId, project.project_id, {
+      await this.provenance.createRelation(workspaceId, project.project_id, {
         from_id: ev1.event.event_id,
         to_id: entSubject.entity_id,
         relation_type: 'applies_to',

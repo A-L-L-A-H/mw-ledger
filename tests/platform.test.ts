@@ -32,6 +32,7 @@ import {
 } from '../packages/integrity';
 import { LedgerError } from '../packages/ledger';
 import { ModelError } from '../packages/models';
+import { ProvenanceError } from '../packages/provenance';
 
 function createTestPlatform() {
   const repo = new MemoryPlatformRepository();
@@ -211,7 +212,7 @@ test('4 & 5. Idempotency deduplication, independent streams, and correction line
   assert.equal(allStreamOne.length, 2);
   assert.equal(allStreamOne[0].payload.note, 'Initial witness note');
 
-  const graph = platform.provenance.getGraph(ws.workspace_id, project.project_id);
+  const graph = await platform.provenance.getGraph(ws.workspace_id, project.project_id);
   assert.equal(graph.correction_chains.length, 1);
   assert.equal(graph.correction_chains[0].original_event_id, first.event.event_id);
 });
@@ -426,7 +427,7 @@ test('10. Empty resources report exact zero counts and Model Studio enforces sch
   assert.equal(analytics.counts.ledger_events, 0);
   assert.equal(analytics.counts.evidence_objects, 0);
 
-  platform.models.createModel(ws.workspace_id, project.project_id, auth.actor_id, {
+  await platform.models.createModel(ws.workspace_id, project.project_id, auth.actor_id, {
     slug: 'incident',
     name: 'Incident',
     fields: [
@@ -436,16 +437,15 @@ test('10. Empty resources report exact zero counts and Model Studio enforces sch
   });
 
   // Missing required field fails validation
-  assert.throws(
-    () =>
-      platform.models.createRecord(ws.workspace_id, project.project_id, 'incident', auth.actor_id, 'owner', {
-        code: 'IN',
-        severity: 'invalid',
-      }),
+  await assert.rejects(
+    platform.models.createRecord(ws.workspace_id, project.project_id, 'incident', auth.actor_id, 'owner', {
+      code: 'IN',
+      severity: 'invalid',
+    }),
     (err: unknown) => err instanceof ModelError && err.code === 'VALIDATION_FAILED'
   );
 
-  const created = platform.models.createRecord(
+  const created = await platform.models.createRecord(
     ws.workspace_id,
     project.project_id,
     'incident',
@@ -456,13 +456,84 @@ test('10. Empty resources report exact zero counts and Model Studio enforces sch
   assert.equal(created.data.code, 'INC-001');
 
   // Unique constraint blocks duplicate
-  assert.throws(
-    () =>
-      platform.models.createRecord(ws.workspace_id, project.project_id, 'incident', auth.actor_id, 'owner', {
-        code: 'INC-001',
-        severity: 'low',
-      }),
+  await assert.rejects(
+    platform.models.createRecord(ws.workspace_id, project.project_id, 'incident', auth.actor_id, 'owner', {
+      code: 'INC-001',
+      severity: 'low',
+    }),
     (err: unknown) => err instanceof ModelError && err.code === 'VALIDATION_FAILED'
+  );
+
+  await assert.rejects(
+    platform.models.queryRecords(ws.workspace_id, project.project_id, 'incident', 'owner', {
+      sort_by: 'undeclared',
+    }),
+    (err: unknown) => err instanceof ModelError && err.code === 'INVALID_SORT_FIELD'
+  );
+
+  await assert.rejects(
+    platform.models.queryRecords(ws.workspace_id, project.project_id, 'incident', 'owner', {
+      filters: [{ field: 'undeclared', op: 'eq', value: 'x' }],
+    }),
+    (err: unknown) => err instanceof ModelError && err.code === 'INVALID_FILTER_FIELD'
+  );
+
+  const updatedRecord = await platform.models.updateRecord(
+    ws.workspace_id,
+    project.project_id,
+    'incident',
+    created.record_id,
+    'owner',
+    { severity: 'low' }
+  );
+  assert.equal(updatedRecord.data.severity, 'low');
+  await platform.models.updateModel(ws.workspace_id, project.project_id, 'incident', auth.actor_id, {
+    fields: [
+      { name: 'code', type: 'string', required: true, unique: true, min_length: 3 },
+      { name: 'severity', type: 'enum', required: true, enum_values: ['low', 'high'] },
+    ],
+  });
+  assert.equal((await platform.models.listMigrations(ws.workspace_id, project.project_id)).length, 2);
+  await platform.models.deleteRecord(ws.workspace_id, project.project_id, 'incident', created.record_id, 'owner');
+  assert.equal(
+    (await platform.models.queryRecords(ws.workspace_id, project.project_id, 'incident', 'owner')).total,
+    0
+  );
+});
+
+test('provenance relations reject endpoints from another project', async () => {
+  const platform = createTestPlatform();
+  const admin = await platform.identity.bootstrapAdmin({
+    email: 'provenance-scope@rockit.test',
+    display_name: 'Provenance Scope',
+    password: 'StrongPassword123!',
+  });
+  const auth = (await platform.identity.verifySessionToken(admin.token))!;
+  const ws = await platform.createWorkspace(auth, { slug: 'ws-provenance', name: 'Provenance WS' });
+  const { project: firstProject } = await platform.createProject(auth, ws.workspace_id, {
+    slug: 'proj-provenance-a',
+    name: 'Project A',
+  });
+  const { project: secondProject } = await platform.createProject(auth, ws.workspace_id, {
+    slug: 'proj-provenance-b',
+    name: 'Project B',
+  });
+  const firstEntity = await platform.provenance.createEntity(ws.workspace_id, firstProject.project_id, {
+    kind: 'source',
+    name: 'Project A source',
+  });
+  const secondEntity = await platform.provenance.createEntity(ws.workspace_id, secondProject.project_id, {
+    kind: 'subject',
+    name: 'Project B subject',
+  });
+
+  await assert.rejects(
+    platform.provenance.createRelation(ws.workspace_id, firstProject.project_id, {
+      from_id: firstEntity.entity_id,
+      to_id: secondEntity.entity_id,
+      relation_type: 'derived_from',
+    }),
+    (err: unknown) => err instanceof ProvenanceError && err.code === 'RESOURCE_NOT_FOUND'
   );
 });
 

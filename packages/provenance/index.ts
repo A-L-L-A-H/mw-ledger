@@ -6,7 +6,8 @@
 import crypto from 'node:crypto';
 import type {
   LedgerEvent,
-  PlatformRepository,
+  PlatformRepositories,
+  ProjectScope,
   ProvenanceEntity,
   ProvenanceRelation,
 } from '../contracts';
@@ -22,9 +23,9 @@ export class ProvenanceError extends Error {
 }
 
 export class ProvenanceEngine {
-  constructor(private readonly repo: PlatformRepository) {}
+  constructor(private readonly repo: PlatformRepositories) {}
 
-  createEntity(
+  async createEntity(
     workspaceId: string,
     projectId: string,
     input: {
@@ -34,7 +35,7 @@ export class ProvenanceEngine {
       is_derived?: boolean;
       metadata?: Record<string, unknown>;
     }
-  ): ProvenanceEntity {
+  ): Promise<ProvenanceEntity> {
     const name = input.name.trim();
     if (!name) throw new ProvenanceError(400, 'INVALID_NAME', 'Entity name is required.');
     const entity: ProvenanceEntity = {
@@ -48,11 +49,45 @@ export class ProvenanceEngine {
       metadata: input.metadata ?? {},
       created_at: new Date().toISOString(),
     };
-    this.repo.mutateState((s) => s.provenance_entities.push(entity));
+    await this.repo.transactions.createProvenanceEntity(entity);
     return entity;
   }
 
-  createRelation(
+  private async assertRelationResources(
+    scope: ProjectScope,
+    input: { from_id: string; to_id: string; evidence_id?: string | null; event_id?: string | null }
+  ): Promise<void> {
+    const eventIdsToCheck = [
+      ...new Set([input.from_id, input.to_id, input.event_id].filter((id): id is string => Boolean(id))),
+    ];
+    const evidenceIdsToCheck = [
+      ...new Set([input.from_id, input.to_id, input.evidence_id].filter((id): id is string => Boolean(id))),
+    ];
+    const [entities, events, evidence] = await Promise.all([
+      this.repo.provenance.listEntities(scope),
+      Promise.all(eventIdsToCheck.map((id) => this.repo.ledger.getEvent(scope, id))),
+      Promise.all(evidenceIdsToCheck.map((id) => this.repo.evidence.getEvidence(scope, id))),
+    ]);
+
+    const entityIds = new Set(entities.map((entity) => entity.entity_id));
+    const eventIds = new Set(events.flatMap((event) => (event ? [event.event_id] : [])));
+    const evidenceIds = new Set(evidence.flatMap((item) => (item ? [item.evidence_id] : [])));
+    const resourceIds = new Set([...entityIds, ...eventIds, ...evidenceIds]);
+
+    for (const id of [input.from_id, input.to_id]) {
+      if (!resourceIds.has(id)) {
+        throw new ProvenanceError(404, 'RESOURCE_NOT_FOUND', 'Relation endpoint not found in this project.');
+      }
+    }
+    if (input.event_id && !eventIds.has(input.event_id)) {
+      throw new ProvenanceError(404, 'EVENT_NOT_FOUND', 'Relation event not found in this project.');
+    }
+    if (input.evidence_id && !evidenceIds.has(input.evidence_id)) {
+      throw new ProvenanceError(404, 'EVIDENCE_NOT_FOUND', 'Relation evidence not found in this project.');
+    }
+  }
+
+  async createRelation(
     workspaceId: string,
     projectId: string,
     input: {
@@ -63,10 +98,12 @@ export class ProvenanceEngine {
       event_id?: string | null;
       is_derived?: boolean;
     }
-  ): ProvenanceRelation {
+  ): Promise<ProvenanceRelation> {
     if (!input.from_id || !input.to_id) {
       throw new ProvenanceError(400, 'INVALID_RELATION', 'from_id and to_id are required.');
     }
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    await this.assertRelationResources(scope, input);
     const relation: ProvenanceRelation = {
       relation_id: `rel_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
       workspace_id: workspaceId,
@@ -79,11 +116,11 @@ export class ProvenanceEngine {
       is_derived: Boolean(input.is_derived),
       created_at: new Date().toISOString(),
     };
-    this.repo.mutateState((s) => s.provenance_relations.push(relation));
+    await this.repo.transactions.createProvenanceRelation(relation);
     return relation;
   }
 
-  getGraph(workspaceId: string, projectId: string): {
+  async getGraph(workspaceId: string, projectId: string): Promise<{
     entities: ProvenanceEntity[];
     relations: ProvenanceRelation[];
     correction_chains: Array<{
@@ -102,20 +139,14 @@ export class ProvenanceEngine {
       actor_id?: string;
       is_derived: boolean;
     }>;
-  } {
-    const state = this.repo.readState();
-    const entities = state.provenance_entities.filter(
-      (e) => e.workspace_id === workspaceId && e.project_id === projectId
-    );
-    const relations = state.provenance_relations.filter(
-      (r) => r.workspace_id === workspaceId && r.project_id === projectId
-    );
-    const events = state.ledger_events.filter(
-      (e) => e.tenant_id === workspaceId && e.project_id === projectId
-    );
-    const evidence = state.evidence_objects.filter(
-      (e) => e.workspace_id === workspaceId && e.project_id === projectId
-    );
+  }> {
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    const [entities, relations, events, evidence] = await Promise.all([
+      this.repo.provenance.listEntities(scope),
+      this.repo.provenance.listRelations(scope),
+      this.repo.ledger.listEvents(scope),
+      this.repo.evidence.listEvidence(scope),
+    ]);
 
     const correctionChains = events
       .filter((e): e is LedgerEvent & { corrects_event_id: string } => Boolean(e.corrects_event_id))
