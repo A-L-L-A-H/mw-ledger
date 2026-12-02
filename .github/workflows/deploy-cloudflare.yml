@@ -101,6 +101,9 @@ jobs:
       - name: Generate Cloudflare binding types
         run: bun run cf:types
 
+      - name: Build frontend assets
+        run: bun run build
+
       - name: Apply staging D1 migrations
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -173,6 +176,9 @@ jobs:
 
       - name: Generate Cloudflare binding types
         run: bun run cf:types
+
+      - name: Build frontend assets
+        run: bun run build
 
       - name: Apply production D1 migrations
         env:
