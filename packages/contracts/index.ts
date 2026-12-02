@@ -435,6 +435,264 @@ export interface K2Adapter {
   mirrorEvent(event: LedgerEvent): Promise<{ mirrored: boolean; reason?: string }>;
 }
 
+export interface SessionRecord {
+  session_id: string;
+  user_id: string;
+  token_hash: string;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface ProjectScope {
+  workspace_id: string;
+  project_id: string;
+}
+
+export interface PageRequest {
+  limit?: number;
+  offset?: number;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface RecordFilter {
+  field: string;
+  op: 'eq' | 'neq' | 'contains' | 'gt' | 'lt';
+  value: string | number | boolean;
+}
+
+export interface DynamicRecordQuery extends PageRequest {
+  filters?: RecordFilter[];
+  sort_by?: string;
+  sort_dir?: 'asc' | 'desc';
+}
+
+export interface LedgerReadQuery extends PageRequest {
+  stream_id?: string;
+  classification?: EventClassification;
+}
+
+export interface LedgerStreamSummary {
+  stream_id: string;
+  event_count: number;
+  latest_sequence: number;
+  latest_hash: string;
+  last_recorded_at: string;
+  sealed_segments: number;
+}
+
+export interface ProjectAnalyticsSnapshot {
+  models: number;
+  records: number;
+  streams: number;
+  ledger_events: number;
+  sealed_segments: number;
+  evidence_objects: number;
+  storage_bytes: number;
+  webhooks: number;
+  outbox_pending: number;
+  outbox_delivered: number;
+  outbox_dead_letter: number;
+  workflows_pending_approval: number;
+  audit_events: number;
+  events_by_classification: Partial<Record<EventClassification, number>>;
+}
+
+export interface LedgerAppendProjection {
+  event: LedgerEvent;
+  linked_evidence_ids: string[];
+  correction_relation: ProvenanceRelation | null;
+}
+
+export type VerifiedSealedSegmentManifest = Omit<SealedSegmentManifest, 'verified_archive'> & {
+  verified_archive: true;
+};
+
+export interface OutboxJobTransition {
+  workspace_id: string;
+  project_id: string;
+  job_id: string;
+  expected_statuses: OutboxJob['status'][];
+  status: OutboxJob['status'];
+  attempts: number;
+  last_error: string | null;
+  updated_at: string;
+}
+
+export interface IdentityReadRepository {
+  getUserById(userId: string): Promise<UserAccount | null>;
+  getUserByEmail(normalizedEmail: string): Promise<UserAccount | null>;
+  countUsers(): Promise<number>;
+  getSessionByTokenHash(tokenHash: string): Promise<SessionRecord | null>;
+  getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
+  getApiKey(workspaceId: string, apiKeyId: string): Promise<ApiKeyRecord | null>;
+  listApiKeys(workspaceId: string, projectId?: string): Promise<ApiKeyRecord[]>;
+}
+
+export interface WorkspaceReadRepository {
+  getWorkspace(workspaceId: string): Promise<Workspace | null>;
+  getWorkspaceBySlug(slug: string): Promise<Workspace | null>;
+  listWorkspacesForUser(userId: string): Promise<Array<Workspace & { role: MemberRole }>>;
+  getMembership(workspaceId: string, userId: string): Promise<WorkspaceMembership | null>;
+}
+
+export interface ProjectReadRepository {
+  getProject(scope: ProjectScope): Promise<Project | null>;
+  getProjectBySlug(workspaceId: string, slug: string): Promise<Project | null>;
+  listProjects(workspaceId: string, projectId?: string): Promise<Project[]>;
+  listEnvironments(scope: ProjectScope): Promise<EnvironmentConfig[]>;
+}
+
+export interface ModelReadRepository {
+  getModelById(scope: ProjectScope, modelId: string): Promise<ModelDefinition | null>;
+  getModelBySlug(scope: ProjectScope, slug: string): Promise<ModelDefinition | null>;
+  listModels(scope: ProjectScope): Promise<ModelDefinition[]>;
+  listMigrations(scope: ProjectScope): Promise<ModelMigrationEntry[]>;
+}
+
+export interface RecordReadRepository {
+  getRecord(scope: ProjectScope, modelId: string, recordId: string): Promise<DynamicRecord | null>;
+  queryRecords(
+    scope: ProjectScope,
+    modelId: string,
+    query: DynamicRecordQuery
+  ): Promise<Page<DynamicRecord>>;
+}
+
+export interface LedgerReadRepository {
+  getEventByIdempotencyKey(
+    scope: ProjectScope,
+    streamId: string,
+    idempotencyKey: string
+  ): Promise<LedgerEvent | null>;
+  getEvent(scope: ProjectScope, eventId: string): Promise<LedgerEvent | null>;
+  listEvents(scope: ProjectScope, query?: LedgerReadQuery): Promise<LedgerEvent[]>;
+  listStreams(scope: ProjectScope): Promise<LedgerStreamSummary[]>;
+  getSegment(scope: ProjectScope, segmentId: string): Promise<SealedSegmentManifest | null>;
+  listSegments(scope: ProjectScope, streamId?: string): Promise<SealedSegmentManifest[]>;
+}
+
+export interface EvidenceReadRepository {
+  getEvidence(scope: ProjectScope, evidenceId: string): Promise<EvidenceObject | null>;
+  listEvidence(scope: ProjectScope): Promise<EvidenceObject[]>;
+}
+
+export interface ProvenanceReadRepository {
+  listEntities(scope: ProjectScope): Promise<ProvenanceEntity[]>;
+  listRelations(scope: ProjectScope): Promise<ProvenanceRelation[]>;
+}
+
+export interface AutomationReadRepository {
+  getWebhook(scope: ProjectScope, webhookId: string): Promise<WebhookSubscription | null>;
+  listWebhooks(scope: ProjectScope): Promise<WebhookSubscription[]>;
+  getOutboxJob(scope: ProjectScope, jobId: string): Promise<OutboxJob | null>;
+  listOutboxJobs(scope: ProjectScope): Promise<OutboxJob[]>;
+  getWorkflow(scope: ProjectScope, workflowId: string): Promise<WorkflowInstance | null>;
+  listWorkflows(scope: ProjectScope): Promise<WorkflowInstance[]>;
+}
+
+export interface AuditReadRepository {
+  listAuditLogs(
+    scope: { workspace_id: string; project_id?: string },
+    page?: PageRequest
+  ): Promise<Page<AuditLogEntry>>;
+}
+
+export interface AnalyticsReadRepository {
+  getProjectSnapshot(scope: ProjectScope): Promise<ProjectAnalyticsSnapshot>;
+}
+
+/**
+ * Named multi-row writes are transaction boundaries. Implementations must either
+ * commit the entire operation or reject without reporting a partial success.
+ */
+export interface PlatformTransactions {
+  createFirstAdmin(
+    user: UserAccount,
+    audit: AuditLogEntry
+  ): Promise<'created' | 'already_initialized'>;
+  createUserWithAudit(user: UserAccount, audit: AuditLogEntry): Promise<void>;
+  createSession(session: SessionRecord): Promise<void>;
+  revokeSession(userId: string, sessionId: string, revokedAt: string): Promise<boolean>;
+  createApiKeyWithAudit(input: {
+    apiKey: ApiKeyRecord;
+    revokeApiKeyId?: string;
+    audit: AuditLogEntry;
+  }): Promise<void>;
+  touchApiKey(workspaceId: string, apiKeyId: string, usedAt: string): Promise<boolean>;
+  revokeApiKeyWithAudit(input: {
+    workspaceId: string;
+    apiKeyId: string;
+    revokedAt: string;
+    audit: AuditLogEntry;
+  }): Promise<ApiKeyRecord | null>;
+  createWorkspaceWithOwner(input: {
+    workspace: Workspace;
+    ownerMembership: WorkspaceMembership;
+  }): Promise<void>;
+  upsertMembership(membership: WorkspaceMembership): Promise<WorkspaceMembership>;
+  createProjectWithEnvironments(input: {
+    project: Project;
+    environments: EnvironmentConfig[];
+  }): Promise<void>;
+  createModelWithMigration(input: {
+    model: ModelDefinition;
+    migration: ModelMigrationEntry;
+  }): Promise<void>;
+  updateModelWithMigration(input: {
+    model: ModelDefinition;
+    migration: ModelMigrationEntry;
+  }): Promise<void>;
+  createRecord(record: DynamicRecord): Promise<void>;
+  updateRecord(record: DynamicRecord): Promise<boolean>;
+  deleteRecord(scope: ProjectScope, modelId: string, recordId: string): Promise<boolean>;
+  appendLedgerProjection(input: LedgerAppendProjection): Promise<void>;
+  saveVerifiedSegment(segment: VerifiedSealedSegmentManifest): Promise<void>;
+  createEvidenceMetadata(evidence: EvidenceObject): Promise<void>;
+  createProvenanceEntity(entity: ProvenanceEntity): Promise<void>;
+  createProvenanceRelation(relation: ProvenanceRelation): Promise<void>;
+  createWebhook(webhook: WebhookSubscription): Promise<void>;
+  deleteWebhook(scope: ProjectScope, webhookId: string): Promise<boolean>;
+  enqueueOutboxJob(job: OutboxJob): Promise<{ job: OutboxJob; inserted: boolean }>;
+  transitionOutboxJob(input: OutboxJobTransition): Promise<OutboxJob | null>;
+  replayOutboxJob(
+    scope: ProjectScope,
+    jobId: string,
+    updatedAt: string
+  ): Promise<OutboxJob | null>;
+  createWorkflow(workflow: WorkflowInstance): Promise<void>;
+  decideWorkflowStep(input: {
+    scope: ProjectScope;
+    workflowId: string;
+    actorId: string;
+    decision: 'approved' | 'rejected';
+    note: string | null;
+    decidedAt: string;
+  }): Promise<WorkflowInstance | null>;
+  appendAuditLog(entry: AuditLogEntry): Promise<void>;
+}
+
+export interface PlatformRepositories {
+  identity: IdentityReadRepository;
+  workspaces: WorkspaceReadRepository;
+  projects: ProjectReadRepository;
+  models: ModelReadRepository;
+  records: RecordReadRepository;
+  ledger: LedgerReadRepository;
+  evidence: EvidenceReadRepository;
+  provenance: ProvenanceReadRepository;
+  automation: AutomationReadRepository;
+  audit: AuditReadRepository;
+  analytics: AnalyticsReadRepository;
+  transactions: PlatformTransactions;
+}
+
 export interface PlatformSnapshotState {
   users: UserAccount[];
   workspaces: Workspace[];
@@ -456,6 +714,10 @@ export interface PlatformSnapshotState {
   audit_logs: AuditLogEntry[];
 }
 
+/**
+ * @deprecated Local compatibility only during the async repository migration.
+ * Cloudflare production persistence must implement PlatformRepositories instead.
+ */
 export interface PlatformRepository {
   readState(): PlatformSnapshotState;
   mutateState<T>(mutator: (state: PlatformSnapshotState) => T): T;
