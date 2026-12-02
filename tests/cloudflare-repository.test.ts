@@ -311,10 +311,11 @@ describe('D1PlatformRepository', () => {
       key_id: 'test-key',
       attestation_type: 'application_signature',
     };
-    const append = (ledgerEvent: LedgerEvent): LedgerAppendProjection => ({
+    const append = (ledgerEvent: LedgerEvent, outboxJobs: OutboxJob[] = []): LedgerAppendProjection => ({
       event: ledgerEvent,
       linked_evidence_ids: [],
       correction_relation: null,
+      outbox_jobs: outboxJobs,
     });
     await repository.transactions.appendLedgerProjection(append(event));
     await expect(
@@ -352,6 +353,44 @@ describe('D1PlatformRepository', () => {
       created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
     };
+
+    const atomicJob: OutboxJob = {
+      ...job,
+      job_id: 'job_atomic_append',
+      idempotency_key: 'outbox-atomic-append',
+      payload: { event_id: 'evt_atomic_append' },
+    };
+    const atomicEvent = {
+      ...event,
+      event_id: 'evt_atomic_append',
+      stream_id: 'stream_atomic_append',
+      idempotency_key: 'idem_atomic_append',
+      event_hash: '4'.repeat(64),
+    };
+    await repository.transactions.appendLedgerProjection(append(atomicEvent, [atomicJob]));
+    expect(
+      await repository.automation.getOutboxJob(
+        { workspace_id: workspace.workspace_id, project_id: project.project_id },
+        atomicJob.job_id
+      )
+    ).toEqual(atomicJob);
+
+    const failedAtomicJob = { ...atomicJob, job_id: 'job_atomic_rollback', idempotency_key: 'outbox-atomic-rollback' };
+    await expect(
+      repository.transactions.appendLedgerProjection(
+        append(
+          { ...atomicEvent, event_id: 'evt_atomic_rollback', idempotency_key: 'idem_atomic_rollback' },
+          [failedAtomicJob]
+        )
+      )
+    ).rejects.toThrow();
+    expect(
+      await repository.automation.getOutboxJob(
+        { workspace_id: workspace.workspace_id, project_id: project.project_id },
+        failedAtomicJob.job_id
+      )
+    ).toBeNull();
+
     expect(await repository.transactions.enqueueOutboxJob(job)).toEqual({ job, inserted: true });
     expect(
       await repository.transactions.enqueueOutboxJob({
@@ -509,6 +548,7 @@ describe('D1PlatformRepository', () => {
       event,
       linked_evidence_ids: [evidence.evidence_id],
       correction_relation: null,
+      outbox_jobs: [],
     });
     expect(await repository.ledger.getEvent({ workspace_id: workspace.workspace_id, project_id: project.project_id }, event.event_id))
       .toEqual(event);

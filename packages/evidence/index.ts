@@ -9,7 +9,7 @@ import type {
   EventClassification,
   EvidenceBlobAdapter,
   EvidenceObject,
-  PlatformRepository,
+  PlatformRepositories,
 } from '../contracts';
 import { EVENT_CLASSIFICATIONS } from '../contracts';
 import { sha256Hex } from '../integrity';
@@ -52,7 +52,7 @@ function sanitizeFilename(raw: string): string {
 
 export class EvidenceEngine {
   constructor(
-    private readonly repo: PlatformRepository,
+    private readonly repo: PlatformRepositories,
     private readonly blobAdapter: EvidenceBlobAdapter
   ) {}
 
@@ -126,31 +126,19 @@ export class EvidenceEngine {
       created_at: now.toISOString(),
     };
 
-    this.repo.mutateState((state) => {
-      state.evidence_objects.push(record);
-    });
-
+    await this.repo.transactions.createEvidenceMetadata(record);
     return record;
   }
 
-  listEvidence(workspaceId: string, projectId: string): EvidenceObject[] {
-    return this.repo
-      .readState()
-      .evidence_objects.filter(
-        (e) => e.workspace_id === workspaceId && e.project_id === projectId
-      )
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  async listEvidence(workspaceId: string, projectId: string): Promise<EvidenceObject[]> {
+    return this.repo.evidence.listEvidence({ workspace_id: workspaceId, project_id: projectId });
   }
 
-  getEvidenceMeta(workspaceId: string, projectId: string, evidenceId: string): EvidenceObject {
-    const item = this.repo
-      .readState()
-      .evidence_objects.find(
-        (e) =>
-          e.evidence_id === evidenceId &&
-          e.workspace_id === workspaceId &&
-          e.project_id === projectId
-      );
+  async getEvidenceMeta(workspaceId: string, projectId: string, evidenceId: string): Promise<EvidenceObject> {
+    const item = await this.repo.evidence.getEvidence(
+      { workspace_id: workspaceId, project_id: projectId },
+      evidenceId
+    );
     if (!item) {
       throw new EvidenceError(404, 'EVIDENCE_NOT_FOUND', 'Evidence object not found.');
     }
@@ -162,7 +150,7 @@ export class EvidenceEngine {
     projectId: string,
     evidenceId: string
   ): Promise<{ meta: EvidenceObject; bytes: Uint8Array; sha256_verified: boolean }> {
-    const meta = this.getEvidenceMeta(workspaceId, projectId, evidenceId);
+    const meta = await this.getEvidenceMeta(workspaceId, projectId, evidenceId);
     const bytes = await this.blobAdapter.getObject(meta.storage_key);
     if (!bytes) {
       throw new EvidenceError(404, 'EVIDENCE_BLOB_MISSING', 'Evidence content missing from vault.');

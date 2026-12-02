@@ -508,6 +508,7 @@ export interface LedgerAppendProjection {
   event: LedgerEvent;
   linked_evidence_ids: string[];
   correction_relation: ProvenanceRelation | null;
+  outbox_jobs: OutboxJob[];
 }
 
 export type VerifiedSealedSegmentManifest = Omit<SealedSegmentManifest, 'verified_archive'> & {

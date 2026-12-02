@@ -37,7 +37,7 @@ test('transaction ports model atomic bootstrap, projection, and idempotent outbo
     },
     async appendLedgerProjection(input: LedgerAppendProjection) {
       operations.push(
-        `ledger:${input.event.event_id}:${input.linked_evidence_ids.length}:${input.correction_relation ? 1 : 0}`
+        `ledger:${input.event.event_id}:${input.linked_evidence_ids.length}:${input.correction_relation ? 1 : 0}:${input.outbox_jobs.length}`
       );
     },
     async enqueueOutboxJob(job: OutboxJob) {
@@ -106,6 +106,7 @@ test('transaction ports model atomic bootstrap, projection, and idempotent outbo
     },
     linked_evidence_ids: [],
     correction_relation: null,
+    outbox_jobs: [job],
   };
 
   assert.equal(await transactions.createFirstAdmin(user, audit), 'already_initialized');
@@ -113,7 +114,7 @@ test('transaction ports model atomic bootstrap, projection, and idempotent outbo
   assert.deepEqual(await transactions.enqueueOutboxJob(job), { job, inserted: false });
   assert.deepEqual(operations, [
     'bootstrap:usr_alpha:usr_alpha',
-    'ledger:event-alpha:0:0',
+    'ledger:event-alpha:0:0:1',
     'outbox:wh:alpha:event-alpha',
   ]);
 });

@@ -821,7 +821,7 @@ abstract class LocalPlatformRepository implements PlatformRepository, PlatformRe
         state.records.splice(index, 1);
         return true;
       }),
-    appendLedgerProjection: async ({ event, linked_evidence_ids, correction_relation }) =>
+    appendLedgerProjection: async ({ event, linked_evidence_ids, correction_relation, outbox_jobs }) =>
       this.commit((state) => {
         assertProjectExists(state, {
           workspace_id: event.tenant_id,
@@ -885,6 +885,20 @@ abstract class LocalPlatformRepository implements PlatformRepository, PlatformRe
             throw new Error('Correction target does not exist in the event scope.');
           }
           state.provenance_relations.push(correction_relation);
+        }
+        for (const job of outbox_jobs) {
+          if (job.workspace_id !== event.tenant_id || job.project_id !== event.project_id) {
+            throw new Error('Ledger outbox job is outside the event scope.');
+          }
+          assertProjectExists(state, job);
+          if (
+            state.outbox_jobs.some(
+              (item) => item.job_id === job.job_id || item.idempotency_key === job.idempotency_key
+            )
+          ) {
+            throw new Error('Ledger outbox job identifier or idempotency key already exists.');
+          }
+          state.outbox_jobs.push(job);
         }
         state.ledger_events.push(event);
       }),

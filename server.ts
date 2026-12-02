@@ -449,8 +449,10 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workspaceId = getParam(req.params.workspaceId);
         const projectId = getParam(req.params.projectId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'viewer', projectId);
-        const streams = platform.ledger.listStreams(workspaceId, projectId);
-        const segments = platform.ledger.listSegments(workspaceId, projectId);
+        const [streams, segments] = await Promise.all([
+          platform.ledger.listStreams(workspaceId, projectId),
+          platform.ledger.listSegments(workspaceId, projectId),
+        ]);
         res.json({ streams, segments });
       } catch (err) {
         handleError(err, res);
@@ -466,7 +468,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workspaceId = getParam(req.params.workspaceId);
         const projectId = getParam(req.params.projectId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'viewer', projectId);
-        const events = platform.ledger.listEvents(workspaceId, projectId, {
+        const events = await platform.ledger.listEvents(workspaceId, projectId, {
           stream_id: typeof req.query.stream_id === 'string' ? req.query.stream_id : undefined,
           classification:
             typeof req.query.classification === 'string' ? req.query.classification : undefined,
@@ -547,7 +549,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const projectId = getParam(req.params.projectId);
         const streamId = getParam(req.params.streamId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'viewer', projectId);
-        const report = platform.ledger.verifyStream(workspaceId, projectId, streamId);
+        const report = await platform.ledger.verifyStream(workspaceId, projectId, streamId);
         res.json({ report });
       } catch (err) {
         handleError(err, res);
@@ -598,7 +600,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workspaceId = getParam(req.params.workspaceId);
         const projectId = getParam(req.params.projectId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'viewer', projectId);
-        const evidence = platform.evidence.listEvidence(workspaceId, projectId);
+        const evidence = await platform.evidence.listEvidence(workspaceId, projectId);
         res.json({ evidence });
       } catch (err) {
         handleError(err, res);
@@ -725,10 +727,11 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workspaceId = getParam(req.params.workspaceId);
         const projectId = getParam(req.params.projectId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'viewer', projectId);
-        res.json({
-          webhooks: platform.automation.listWebhooks(workspaceId, projectId),
-          outbox_jobs: platform.automation.listOutboxJobs(workspaceId, projectId),
-        });
+        const [webhooks, outboxJobs] = await Promise.all([
+          platform.automation.listWebhooks(workspaceId, projectId),
+          platform.automation.listOutboxJobs(workspaceId, projectId),
+        ]);
+        res.json({ webhooks, outbox_jobs: outboxJobs });
       } catch (err) {
         handleError(err, res);
       }
@@ -743,7 +746,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workspaceId = getParam(req.params.workspaceId);
         const projectId = getParam(req.params.projectId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'admin', projectId);
-        const webhook = platform.automation.createWebhook(workspaceId, projectId, {
+        const webhook = await platform.automation.createWebhook(workspaceId, projectId, {
           name: String(req.body?.name ?? ''),
           target_url: String(req.body?.target_url ?? ''),
           event_types: Array.isArray(req.body?.event_types) ? req.body.event_types : ['*'],
@@ -765,7 +768,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const projectId = getParam(req.params.projectId);
         const webhookId = getParam(req.params.webhookId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'admin', projectId);
-        platform.automation.deleteWebhook(workspaceId, projectId, webhookId);
+        await platform.automation.deleteWebhook(workspaceId, projectId, webhookId);
         res.json({ deleted: true });
       } catch (err) {
         handleError(err, res);
@@ -782,7 +785,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const projectId = getParam(req.params.projectId);
         const jobId = getParam(req.params.jobId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'admin', projectId);
-        const job = platform.automation.replayDeadLetterJob(workspaceId, projectId, jobId);
+        const job = await platform.automation.replayDeadLetterJob(workspaceId, projectId, jobId);
         res.json({ job });
       } catch (err) {
         handleError(err, res);
@@ -798,7 +801,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workspaceId = getParam(req.params.workspaceId);
         const projectId = getParam(req.params.projectId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'viewer', projectId);
-        res.json({ workflows: platform.automation.listWorkflows(workspaceId, projectId) });
+        res.json({ workflows: await platform.automation.listWorkflows(workspaceId, projectId) });
       } catch (err) {
         handleError(err, res);
       }
@@ -813,7 +816,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workspaceId = getParam(req.params.workspaceId);
         const projectId = getParam(req.params.projectId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'builder', projectId);
-        const workflow = platform.automation.createWorkflow(workspaceId, projectId, {
+        const workflow = await platform.automation.createWorkflow(workspaceId, projectId, {
           name: String(req.body?.name ?? ''),
           trigger_event_id: req.body?.trigger_event_id ?? null,
           approval_label: req.body?.approval_label,
@@ -835,7 +838,7 @@ export function createPlatformApp(platform: RockItPlatform) {
         const workflowId = getParam(req.params.workflowId);
         await platform.identity.requireWorkspaceAccess(req.auth!, workspaceId, 'admin', projectId);
         const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
-        const workflow = platform.automation.decideWorkflowStep(
+        const workflow = await platform.automation.decideWorkflowStep(
           workspaceId,
           projectId,
           workflowId,

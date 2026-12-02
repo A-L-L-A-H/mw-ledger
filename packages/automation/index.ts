@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import type {
   LedgerEvent,
   OutboxJob,
-  PlatformRepository,
+  PlatformRepositories,
+  ProjectScope,
   WebhookSubscription,
   WorkflowInstance,
 } from '../contracts';
@@ -91,7 +92,7 @@ export class AutomationEngine {
   private listeners = new Set<RealtimeListener>();
   private processedIdempotencyKeys = new Set<string>();
 
-  constructor(private readonly repo: PlatformRepository) {}
+  constructor(private readonly repo: PlatformRepositories) {}
 
   subscribe(listener: RealtimeListener): () => void {
     this.listeners.add(listener);
@@ -129,13 +130,11 @@ export class AutomationEngine {
   }
 
   // Webhooks
-  listWebhooks(workspaceId: string, projectId: string): WebhookSubscription[] {
-    return this.repo
-      .readState()
-      .webhooks.filter((w) => w.workspace_id === workspaceId && w.project_id === projectId);
+  async listWebhooks(workspaceId: string, projectId: string): Promise<WebhookSubscription[]> {
+    return this.repo.automation.listWebhooks({ workspace_id: workspaceId, project_id: projectId });
   }
 
-  createWebhook(
+  async createWebhook(
     workspaceId: string,
     projectId: string,
     input: {
@@ -144,7 +143,7 @@ export class AutomationEngine {
       event_types?: string[];
       max_retries?: number;
     }
-  ): WebhookSubscription {
+  ): Promise<WebhookSubscription> {
     const name = input.name.trim();
     if (!name) throw new AutomationError(400, 'INVALID_NAME', 'Webhook name is required.');
     const safeUrl = validateWebhookTargetUrl(input.target_url);
@@ -161,29 +160,24 @@ export class AutomationEngine {
       max_retries: Math.min(Math.max(input.max_retries ?? 3, 1), 10),
       created_at: new Date().toISOString(),
     };
-    this.repo.mutateState((s) => s.webhooks.push(sub));
+    await this.repo.transactions.createWebhook(sub);
     return sub;
   }
 
-  deleteWebhook(workspaceId: string, projectId: string, webhookId: string): void {
-    this.repo.mutateState((s) => {
-      const idx = s.webhooks.findIndex(
-        (w) => w.webhook_id === webhookId && w.workspace_id === workspaceId && w.project_id === projectId
-      );
-      if (idx === -1) throw new AutomationError(404, 'WEBHOOK_NOT_FOUND', 'Webhook not found.');
-      s.webhooks.splice(idx, 1);
-    });
+  async deleteWebhook(workspaceId: string, projectId: string, webhookId: string): Promise<void> {
+    const deleted = await this.repo.transactions.deleteWebhook(
+      { workspace_id: workspaceId, project_id: projectId },
+      webhookId
+    );
+    if (!deleted) throw new AutomationError(404, 'WEBHOOK_NOT_FOUND', 'Webhook not found.');
   }
 
   // Transactional Outbox & Dead-Letter Queue
-  listOutboxJobs(workspaceId: string, projectId: string): OutboxJob[] {
-    return this.repo
-      .readState()
-      .outbox_jobs.filter((j) => j.workspace_id === workspaceId && j.project_id === projectId)
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  async listOutboxJobs(workspaceId: string, projectId: string): Promise<OutboxJob[]> {
+    return this.repo.automation.listOutboxJobs({ workspace_id: workspaceId, project_id: projectId });
   }
 
-  enqueueJob(
+  async enqueueJob(
     workspaceId: string,
     projectId: string,
     input: {
@@ -192,33 +186,23 @@ export class AutomationEngine {
       payload: Record<string, unknown>;
       max_attempts?: number;
     }
-  ): OutboxJob {
-    return this.repo.mutateState((state) => {
-      const existing = state.outbox_jobs.find(
-        (j) =>
-          j.workspace_id === workspaceId &&
-          j.project_id === projectId &&
-          j.idempotency_key === input.idempotency_key
-      );
-      if (existing) return existing;
-      const now = new Date().toISOString();
-      const job: OutboxJob = {
-        job_id: `job_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        workspace_id: workspaceId,
-        project_id: projectId,
-        kind: input.kind,
-        idempotency_key: input.idempotency_key,
-        payload: input.payload,
-        status: 'pending',
-        attempts: 0,
-        max_attempts: input.max_attempts ?? 3,
-        last_error: null,
-        created_at: now,
-        updated_at: now,
-      };
-      state.outbox_jobs.push(job);
-      return job;
-    });
+  ): Promise<OutboxJob> {
+    const now = new Date().toISOString();
+    const job: OutboxJob = {
+      job_id: `job_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      kind: input.kind,
+      idempotency_key: input.idempotency_key,
+      payload: input.payload,
+      status: 'pending',
+      attempts: 0,
+      max_attempts: input.max_attempts ?? 3,
+      last_error: null,
+      created_at: now,
+      updated_at: now,
+    };
+    return (await this.repo.transactions.enqueueOutboxJob(job)).job;
   }
 
   /**
@@ -230,67 +214,84 @@ export class AutomationEngine {
     projectId: string,
     executor: OutboxJobExecutor
   ): Promise<{ processed: number; delivered: number; retrying: number; dead_lettered: number }> {
-    const candidates = this.repo
-      .readState()
-      .outbox_jobs.filter(
-        (j) =>
-          j.workspace_id === workspaceId &&
-          j.project_id === projectId &&
-          (j.status === 'pending' || j.status === 'retrying')
-      );
+    const candidates = (await this.listOutboxJobs(workspaceId, projectId)).filter(
+      (job) => job.status === 'pending' || job.status === 'retrying'
+    );
 
+    let processed = 0;
     let delivered = 0;
     let retrying = 0;
     let deadLettered = 0;
 
     for (const candidate of candidates) {
       if (this.processedIdempotencyKeys.has(candidate.idempotency_key)) {
-        this.repo.mutateState((s) => {
-          const j = s.outbox_jobs.find((x) => x.job_id === candidate.job_id);
-          if (j) {
-            j.status = 'delivered';
-            j.updated_at = new Date().toISOString();
-          }
+        const transitioned = await this.repo.transactions.transitionOutboxJob({
+          workspace_id: workspaceId,
+          project_id: projectId,
+          job_id: candidate.job_id,
+          expected_statuses: [candidate.status],
+          status: 'delivered',
+          attempts: candidate.attempts,
+          last_error: null,
+          updated_at: new Date().toISOString(),
         });
-        delivered += 1;
+        if (transitioned) {
+          processed += 1;
+          delivered += 1;
+        }
         continue;
       }
 
+      let executionFailed = false;
+      let executionError: unknown;
       try {
         await executor(candidate);
+      } catch (error) {
+        executionFailed = true;
+        executionError = error;
+      }
+
+      if (executionFailed) {
+        const message = executionError instanceof Error ? executionError.message : 'Delivery failed';
+        const attempts = candidate.attempts + 1;
+        const status = attempts >= candidate.max_attempts ? 'dead_letter' : 'retrying';
+        const transitioned = await this.repo.transactions.transitionOutboxJob({
+          workspace_id: workspaceId,
+          project_id: projectId,
+          job_id: candidate.job_id,
+          expected_statuses: [candidate.status],
+          status,
+          attempts,
+          last_error: message,
+          updated_at: new Date().toISOString(),
+        });
+        if (transitioned) {
+          processed += 1;
+          if (status === 'dead_letter') deadLettered += 1;
+          else retrying += 1;
+        }
+        continue;
+      }
+
+      const transitioned = await this.repo.transactions.transitionOutboxJob({
+        workspace_id: workspaceId,
+        project_id: projectId,
+        job_id: candidate.job_id,
+        expected_statuses: [candidate.status],
+        status: 'delivered',
+        attempts: candidate.attempts + 1,
+        last_error: null,
+        updated_at: new Date().toISOString(),
+      });
+      if (transitioned) {
         this.processedIdempotencyKeys.add(candidate.idempotency_key);
-        this.repo.mutateState((s) => {
-          const j = s.outbox_jobs.find((x) => x.job_id === candidate.job_id);
-          if (j) {
-            j.attempts += 1;
-            j.status = 'delivered';
-            j.last_error = null;
-            j.updated_at = new Date().toISOString();
-          }
-        });
+        processed += 1;
         delivered += 1;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Delivery failed';
-        const movedToDlq = this.repo.mutateState((s) => {
-          const j = s.outbox_jobs.find((x) => x.job_id === candidate.job_id);
-          if (!j) return false;
-          j.attempts += 1;
-          j.last_error = message;
-          j.updated_at = new Date().toISOString();
-          if (j.attempts >= j.max_attempts) {
-            j.status = 'dead_letter';
-            return true;
-          }
-          j.status = 'retrying';
-          return false;
-        });
-        if (movedToDlq) deadLettered += 1;
-        else retrying += 1;
       }
     }
 
     return {
-      processed: candidates.length,
+      processed,
       delivered,
       retrying,
       dead_lettered: deadLettered,
@@ -300,35 +301,30 @@ export class AutomationEngine {
   /**
    * Recover a dead-lettered job back to pending so it can be replayed after fixing downstream issues.
    */
-  replayDeadLetterJob(workspaceId: string, projectId: string, jobId: string): OutboxJob {
-    return this.repo.mutateState((state) => {
-      const job = state.outbox_jobs.find(
-        (j) =>
-          j.job_id === jobId &&
-          j.workspace_id === workspaceId &&
-          j.project_id === projectId
-      );
-      if (!job) throw new AutomationError(404, 'JOB_NOT_FOUND', 'Outbox job not found.');
-      if (job.status !== 'dead_letter' && job.status !== 'retrying') {
-        throw new AutomationError(409, 'JOB_NOT_RECOVERABLE', 'Only dead-letter or retrying jobs can be replayed.');
-      }
-      job.status = 'pending';
-      job.attempts = 0;
-      job.last_error = null;
-      job.updated_at = new Date().toISOString();
-      return job;
-    });
+  async replayDeadLetterJob(workspaceId: string, projectId: string, jobId: string): Promise<OutboxJob> {
+    const scope = { workspace_id: workspaceId, project_id: projectId };
+    const job = await this.repo.automation.getOutboxJob(scope, jobId);
+    if (!job) throw new AutomationError(404, 'JOB_NOT_FOUND', 'Outbox job not found.');
+    if (job.status !== 'dead_letter' && job.status !== 'retrying') {
+      throw new AutomationError(409, 'JOB_NOT_RECOVERABLE', 'Only dead-letter or retrying jobs can be replayed.');
+    }
+    const replayed = await this.repo.transactions.replayOutboxJob(
+      scope,
+      jobId,
+      new Date().toISOString()
+    );
+    if (!replayed) {
+      throw new AutomationError(409, 'JOB_NOT_RECOVERABLE', 'Outbox job changed before it could be replayed.');
+    }
+    return replayed;
   }
 
   // Workflows with Human Approval Steps
-  listWorkflows(workspaceId: string, projectId: string): WorkflowInstance[] {
-    return this.repo
-      .readState()
-      .workflows.filter((w) => w.workspace_id === workspaceId && w.project_id === projectId)
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  async listWorkflows(workspaceId: string, projectId: string): Promise<WorkflowInstance[]> {
+    return this.repo.automation.listWorkflows({ workspace_id: workspaceId, project_id: projectId });
   }
 
-  createWorkflow(
+  async createWorkflow(
     workspaceId: string,
     projectId: string,
     input: {
@@ -336,7 +332,7 @@ export class AutomationEngine {
       trigger_event_id?: string | null;
       approval_label?: string;
     }
-  ): WorkflowInstance {
+  ): Promise<WorkflowInstance> {
     const name = input.name.trim();
     if (!name) throw new AutomationError(400, 'INVALID_NAME', 'Workflow name is required.');
     const now = new Date().toISOString();
@@ -380,52 +376,36 @@ export class AutomationEngine {
       created_at: now,
       updated_at: now,
     };
-    this.repo.mutateState((s) => s.workflows.push(wf));
+    await this.repo.transactions.createWorkflow(wf);
     return wf;
   }
 
-  decideWorkflowStep(
+  async decideWorkflowStep(
     workspaceId: string,
     projectId: string,
     workflowId: string,
     actorId: string,
     decision: 'approved' | 'rejected',
     note?: string
-  ): WorkflowInstance {
-    return this.repo.mutateState((state) => {
-      const wf = state.workflows.find(
-        (w) =>
-          w.workflow_id === workflowId &&
-          w.workspace_id === workspaceId &&
-          w.project_id === projectId
-      );
-      if (!wf) throw new AutomationError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
-      const reviewStep = wf.steps.find((s) => s.requires_human_approval && s.status === 'pending');
-      if (!reviewStep) {
-        throw new AutomationError(409, 'NO_PENDING_APPROVAL', 'Workflow has no pending approval step.');
-      }
-      const now = new Date().toISOString();
-      reviewStep.status = decision;
-      reviewStep.decided_by = actorId;
-      reviewStep.decided_at = now;
-      reviewStep.note = note?.trim() || null;
+  ): Promise<WorkflowInstance> {
+    const scope: ProjectScope = { workspace_id: workspaceId, project_id: projectId };
+    const workflow = await this.repo.automation.getWorkflow(scope, workflowId);
+    if (!workflow) throw new AutomationError(404, 'WORKFLOW_NOT_FOUND', 'Workflow not found.');
+    if (!workflow.steps.some((step) => step.requires_human_approval && step.status === 'pending')) {
+      throw new AutomationError(409, 'NO_PENDING_APPROVAL', 'Workflow has no pending approval step.');
+    }
 
-      if (decision === 'approved') {
-        const finalStep = wf.steps[wf.steps.length - 1];
-        if (finalStep && finalStep.step_id !== reviewStep.step_id) {
-          finalStep.status = 'completed';
-          finalStep.decided_by = 'system';
-          finalStep.decided_at = now;
-          finalStep.note = 'Completed after human approval.';
-        }
-        wf.status = 'completed';
-        wf.current_step = 'completed';
-      } else {
-        wf.status = 'rejected';
-        wf.current_step = reviewStep.step_id;
-      }
-      wf.updated_at = now;
-      return wf;
+    const updated = await this.repo.transactions.decideWorkflowStep({
+      scope,
+      workflowId,
+      actorId,
+      decision,
+      note: note?.trim() || null,
+      decidedAt: new Date().toISOString(),
     });
+    if (!updated) {
+      throw new AutomationError(409, 'NO_PENDING_APPROVAL', 'Workflow has no pending approval step.');
+    }
+    return updated;
   }
 }

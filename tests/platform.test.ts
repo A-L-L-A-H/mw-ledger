@@ -80,7 +80,7 @@ test('1. Concurrent appends to same stream produce strict unique monotonic seque
     Array.from({ length: 20 }, (_, i) => i + 1)
   );
 
-  const report = platform.ledger.verifyStream(ws.workspace_id, project.project_id, 'stream.alpha');
+  const report = await platform.ledger.verifyStream(ws.workspace_id, project.project_id, 'stream.alpha');
   assert.equal(report.valid, true);
   assert.equal(report.sequence_continuous, true);
   assert.equal(report.hash_chain_valid, true);
@@ -206,7 +206,7 @@ test('4 & 5. Idempotency deduplication, independent streams, and correction line
   assert.equal(correction.event.sequence_number, 2);
   assert.equal(correction.event.corrects_event_id, first.event.event_id);
 
-  const allStreamOne = platform.ledger.listEvents(ws.workspace_id, project.project_id, {
+  const allStreamOne = await platform.ledger.listEvents(ws.workspace_id, project.project_id, {
     stream_id: 'stream.one',
   });
   assert.equal(allStreamOne.length, 2);
@@ -362,7 +362,7 @@ test('9. Outbox retry, Dead-Letter Queue (DLQ), and recovery replay', async () =
     (err: unknown) => err instanceof AutomationError && err.code === 'SSRF_BLOCKED'
   );
 
-  platform.automation.createWebhook(ws.workspace_id, project.project_id, {
+  await platform.automation.createWebhook(ws.workspace_id, project.project_id, {
     name: 'External Sink',
     target_url: 'https://hooks.example.org/rockit',
     event_types: ['*'],
@@ -392,11 +392,11 @@ test('9. Outbox retry, Dead-Letter Queue (DLQ), and recovery replay', async () =
   });
   assert.equal(r2.dead_lettered, 1);
 
-  const jobs = platform.automation.listOutboxJobs(ws.workspace_id, project.project_id);
+  const jobs = await platform.automation.listOutboxJobs(ws.workspace_id, project.project_id);
   assert.equal(jobs[0].status, 'dead_letter');
 
   // Recover DLQ job and deliver cleanly
-  platform.automation.replayDeadLetterJob(ws.workspace_id, project.project_id, jobs[0].job_id);
+  await platform.automation.replayDeadLetterJob(ws.workspace_id, project.project_id, jobs[0].job_id);
   const r3 = await platform.automation.processOutboxBatch(
     ws.workspace_id,
     project.project_id,
@@ -405,6 +405,28 @@ test('9. Outbox retry, Dead-Letter Queue (DLQ), and recovery replay', async () =
     }
   );
   assert.equal(r3.delivered, 1);
+
+  const workflow = await platform.automation.createWorkflow(ws.workspace_id, project.project_id, {
+    name: 'Approve archive',
+  });
+  const completedWorkflow = await platform.automation.decideWorkflowStep(
+    ws.workspace_id,
+    project.project_id,
+    workflow.workflow_id,
+    auth.actor_id,
+    'approved'
+  );
+  assert.equal(completedWorkflow.status, 'completed');
+  await assert.rejects(
+    platform.automation.decideWorkflowStep(
+      ws.workspace_id,
+      project.project_id,
+      workflow.workflow_id,
+      auth.actor_id,
+      'approved'
+    ),
+    (err: unknown) => err instanceof AutomationError && err.code === 'NO_PENDING_APPROVAL'
+  );
 });
 
 test('10. Empty resources report exact zero counts and Model Studio enforces schema validation', async () => {

@@ -1426,7 +1426,7 @@ export class D1PlatformRepository implements PlatformRepositories {
       ).run();
       return result.meta.changes === 1;
     },
-    appendLedgerProjection: async ({ event, linked_evidence_ids, correction_relation }) => {
+    appendLedgerProjection: async ({ event, linked_evidence_ids, correction_relation, outbox_jobs }) => {
       const existing = await selectOne<LedgerEventRow>(
         this.db,
         `SELECT ${EVENT_COLUMNS} FROM ledger_events_index WHERE event_id = ?`,
@@ -1482,6 +1482,12 @@ export class D1PlatformRepository implements PlatformRepositories {
         if (!target) throw new Error('Correction target does not exist in the event scope.');
       }
 
+      for (const job of outbox_jobs) {
+        if (job.workspace_id !== event.tenant_id || job.project_id !== event.project_id) {
+          throw new Error('Ledger outbox job is outside the event scope.');
+        }
+      }
+
       const statements: D1PreparedStatement[] = [
         prepared(
           this.db,
@@ -1530,6 +1536,26 @@ export class D1PlatformRepository implements PlatformRepositories {
               event.tenant_id,
               event.project_id,
               evidenceId,
+            ]
+          )
+        ),
+        ...outbox_jobs.map((job) =>
+          prepared(
+            this.db,
+            `INSERT INTO outbox_jobs (${OUTBOX_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              job.job_id,
+              job.workspace_id,
+              job.project_id,
+              job.kind,
+              job.idempotency_key,
+              JSON.stringify(job.payload),
+              job.status,
+              job.attempts,
+              job.max_attempts,
+              job.last_error,
+              job.created_at,
+              job.updated_at,
             ]
           )
         ),

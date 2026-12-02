@@ -10,7 +10,6 @@ import type {
   EvidenceBlobAdapter,
   K2Adapter,
   MemberRole,
-  PlatformRepository,
   PlatformRepositories,
   PlatformSnapshotState,
   Project,
@@ -71,7 +70,7 @@ export class RockItPlatform {
   public readonly k2: K2Adapter;
 
   constructor(
-    public readonly repo: PlatformRepository & PlatformRepositories,
+    public readonly repo: PlatformRepositories,
     public readonly blobAdapter: EvidenceBlobAdapter,
     public readonly streamLock: StreamLockAdapter,
     k2Adapter: K2Adapter,
@@ -308,7 +307,7 @@ export class RockItPlatform {
       });
     }
 
-    let evidenceObj = this.evidence.listEvidence(workspaceId, project.project_id)[0];
+    let evidenceObj = (await this.evidence.listEvidence(workspaceId, project.project_id))[0];
     if (!evidenceObj) {
       const sampleText = JSON.stringify(
         {
@@ -329,7 +328,7 @@ export class RockItPlatform {
       });
     }
 
-    const existingEvents = this.ledger.listEvents(workspaceId, project.project_id, {
+    const existingEvents = await this.ledger.listEvents(workspaceId, project.project_id, {
       stream_id: 'custody.berth-04',
     });
     if (existingEvents.length === 0) {
@@ -391,8 +390,8 @@ export class RockItPlatform {
         evidence_id: evidenceObj.evidence_id,
       });
 
-      if (this.automation.listWorkflows(workspaceId, project.project_id).length === 0) {
-        this.automation.createWorkflow(workspaceId, project.project_id, {
+      if ((await this.automation.listWorkflows(workspaceId, project.project_id)).length === 0) {
+        await this.automation.createWorkflow(workspaceId, project.project_id, {
           name: 'Archive Berth 04 Checkpoint Segment',
           trigger_event_id: ev2.event.event_id,
           approval_label: 'Custody Auditor Sign-off',
