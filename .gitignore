@@ -9,3 +9,6 @@ coverage/
 !.env.example
 data/
 worker-configuration.d.ts
+.plan/
+.turbo/
+test-results/
