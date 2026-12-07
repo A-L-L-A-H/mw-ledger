@@ -22,7 +22,7 @@ permissions:
 jobs:
   verify:
     name: Verify
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, default]
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -62,7 +62,7 @@ jobs:
     name: Deploy and smoke-test staging
     needs: verify
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, default]
     environment: staging
     steps:
       - name: Checkout repository
@@ -138,7 +138,7 @@ jobs:
     name: Deploy and smoke-test production
     needs: [verify, deploy-staging]
     if: github.event_name == 'workflow_dispatch' && inputs.environment == 'production'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, default]
     environment: production
     steps:
       - name: Checkout repository
