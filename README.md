@@ -5,7 +5,7 @@
 
 *Parent Universe:* **MOONWITNESS — THE WITNESS UNIVERSE**<br>
 *Category:* Verifiable Ledger & Backend Platform<br>
-*Philosophical Inspiration:* Inspired by Raqib — Atid<br>
+*Design Principle:* Append-Only Cryptographic Verifiability<br>
 *Core Capabilities:* `RECORD · PRESERVE · VERIFY · CONNECT`<br>
 *Slug:* `rockit-at-it`
 
@@ -19,7 +19,7 @@ ROCK IT @ IT! is being built as a Cloudflare-native modular monolith backend and
 - **Application Platform (`packages/core`)**: Workspaces, projects, environments, authoritative analytics.
 - **Model Studio & Data Engine (`packages/models`)**: Typed collections, validation rules, migrations, JSON schema export/import, safe querying (no arbitrary user SQL).
 - **Identity & Access (`packages/identity`)**: Scrypt password hashing, HMAC-SHA256 sessions, SHA-256 hashed scoped API keys with rotation, RBAC, strict tenant isolation, auth audit trail.
-- **Raqib–Atid Cryptographic Ledger (`packages/ledger`, `packages/integrity`)**: Append-only per-stream sequencing, canonical JSON serialization, SHA-256 hash chaining, versioned Ed25519 signing, correction chains, Merkle checkpoints, verified archive rotation.
+- **Witness Trace Ledger (`packages/ledger`, `packages/integrity`)**: Append-only per-stream sequencing, canonical JSON serialization, SHA-256 hash chaining, versioned Ed25519 signing, correction chains, Merkle checkpoints, verified archive rotation.
 - **Evidence Vault (`packages/evidence`)**: Private SHA-256 content-addressed file storage with opt-in retention policies.
 - **Provenance Graph (`packages/provenance`)**: Sources, actors, entities, relations, correction lineage, derived-content labeling.
 - **Automation Garage (`packages/automation`)**: SSRF-guarded webhooks, transactional outbox, Dead-Letter Queue (DLQ) recovery, and human-approval workflows.
